@@ -1,0 +1,89 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --background: #0a0a0f;
+  --foreground: #f8f9fa;
+  --accent: #10b981;
+  --accent-light: #34d399;
+  --accent-dark: #059669;
+  --gradient-start: #065f46;
+  --gradient-middle: #10b981;
+  --gradient-end: #34d399;
+  --shadow-color: rgba(16, 185, 129, 0.3);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a0f;
+    --foreground: #f8f9fa;
+    --accent: #10b981;
+    --accent-light: #34d399;
+    --accent-dark: #059669;
+    --gradient-start: #065f46;
+    --gradient-middle: #10b981;
+    --gradient-end: #34d399;
+    --shadow-color: rgba(16, 185, 129, 0.3);
+  }
+}
+
+@layer base {
+  body {
+    color: var(--foreground);
+    background: var(--background);
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    min-height: 100vh;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+@layer utilities {
+  .gradient-text {
+    @apply bg-clip-text text-transparent;
+    background-image: linear-gradient(
+      to right,
+      var(--gradient-start),
+      var(--gradient-middle),
+      var(--gradient-end)
+    );
+  }
+  
+  .gradient-bg {
+    background-image: linear-gradient(
+      to bottom right,
+      var(--gradient-start),
+      var(--gradient-middle),
+      var(--gradient-end)
+    );
+  }
+  
+  .shadow-glow {
+    box-shadow: 0 0 20px var(--shadow-color);
+  }
+
+  .card-hover-overlay {
+    @apply opacity-0 hover:opacity-100 absolute inset-0 bg-black/80 
+    transition-opacity duration-200 p-4 flex flex-col justify-between;
+  }
+
+  .search-input {
+    @apply bg-[var(--background)] border 
+    border-opacity-20 border-[var(--accent)]
+    rounded-full px-4 py-2 w-full max-w-xl
+    text-[var(--foreground)]
+    focus:outline-none focus:border-[var(--accent)]
+    transition-colors;
+  }
+
+  .filter-button {
+    @apply px-4 py-1.5 rounded-full text-sm font-medium 
+    bg-[var(--background)] text-[var(--foreground)]
+    text-opacity-70 hover:text-opacity-100
+    border border-opacity-20 border-[var(--accent)]
+    hover:border-opacity-100
+    transition-colors;
+  }
+}
