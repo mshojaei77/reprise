@@ -3,33 +3,13 @@
 import { use, useEffect, useState } from 'react';
 import { getTVShowDetails } from '@/app/tmdb_api_handler';
 import DetailHero from '@/components/DetailHero';
+import type { Credit, ProductionCountry, TVShowDetails } from '@/types/tmdb';
 import { 
   FaTv, FaCalendarAlt, FaFilm, FaListUl, 
   FaGlobe, FaTheaterMasks, FaBroadcastTower,
   FaRegClock, FaInfo, FaClock, FaTrophy 
 } from 'react-icons/fa';
 import { useRouter } from 'next/navigation';
-
-interface Creator {
-  id: number;
-  name: string;
-  profile_path: string | null;
-  credit_id: string;
-}
-
-interface CrewMember {
-  id: number;
-  name: string;
-  profile_path: string | null;
-  job: string;
-  credit_id: string;
-  department: string;
-}
-
-interface ProductionCountry {
-  iso_3166_1: string;
-  name: string;
-}
 
 const InfoItem = ({ 
   title, 
@@ -60,7 +40,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
 
   // Unwrap params using React.use()
   const resolvedParams = use(params);
-  const [show, setShow] = useState<any>(null);
+  const [show, setShow] = useState<TVShowDetails | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
@@ -105,7 +85,6 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
         <div className="backdrop-blur-sm bg-black/30 border-b border-white/10">
           <DetailHero
             title={show.name}
-            backdrop_path={null}
             poster_path={show.poster_path ? `https://image.tmdb.org/t/p/original${show.poster_path}` : null}
             vote_average={show.vote_average}
             first_air_date={show.first_air_date}
@@ -127,7 +106,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
                   Seasons
                 </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-4 lg:grid-cols-8 gap-4">
-                  {show.seasons.map((season: any) => (
+                  {show.seasons.map((season) => (
                     <div key={season.id} className="bg-[var(--background)]/50 rounded-xl p-4">
                       <h3 className="font-medium mb-2">{season.name}</h3>
                       <p className="text-sm text-[var(--foreground)]/70">
@@ -150,7 +129,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
                   Videos
                 </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  {show.videos.results.slice(0, 3).map((video: any) => (
+                  {show.videos.results.slice(0, 3).map((video) => (
                     <div key={video.id} className="aspect-video relative group">
                       <div className="absolute inset-0 bg-center bg-cover rounded-lg"
                            style={{ backgroundImage: `url(https://img.youtube.com/vi/${video.key}/maxresdefault.jpg)` }}>
@@ -183,7 +162,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
                   Cast
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-4 overflow-x-auto">
-                  {show.credits.cast.slice(0, 8).map((actor: any) => (
+                  {show.credits.cast.slice(0, 8).map((actor) => (
                     <button 
                       key={actor.id}
                       onClick={() => handleSearch(actor.name)}
@@ -209,8 +188,8 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
             )}
 
             {/* 5. Key Crew Section */}
-            {(show.created_by?.some((creator: Creator) => creator.profile_path) || 
-              show.credits?.crew?.some((person: CrewMember) => person.profile_path)) && (
+            {(show.created_by?.some((creator: Credit) => creator.profile_path) ||
+              show.credits?.crew?.some((person: Credit) => person.profile_path)) && (
               <section className="backdrop-blur-md bg-black/20 p-8 rounded-2xl border border-white/10 shadow-2xl hover:bg-black/25 transition-all duration-300">
                 <h2 className="text-2xl font-bold mb-6 flex items-center gap-2">
                   <FaTheaterMasks className="text-emerald-400" />
@@ -219,8 +198,8 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-4 overflow-x-auto">
                   {/* Show creators first */}
                   {show.created_by
-                    ?.filter((creator: Creator) => creator.profile_path)
-                    .map((creator: Creator) => (
+                    ?.filter((creator) => creator.profile_path)
+                    .map((creator) => (
                       <button 
                         key={`${creator.id}-creator`}
                         onClick={() => handleSearch(creator.name)}
@@ -240,12 +219,12 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
                   
                   {/* Then show other key crew members */}
                   {show.credits?.crew
-                    ?.filter((person: CrewMember) => 
+                    ?.filter((person) =>
                       ['Executive Producer', 'Producer', 'Director', 'Screenplay', 'Writer', 'Director of Photography', 'Original Music Composer']
-                      .includes(person.job) && person.profile_path
+                      .includes(person.job ?? '') && person.profile_path
                     )
-                    .slice(0, 8 - (show.created_by?.filter((creator: Creator) => creator.profile_path)?.length || 0))
-                    .map((crewMember: CrewMember) => (
+                    .slice(0, 8 - (show.created_by?.filter((creator) => creator.profile_path)?.length || 0))
+                    .map((crewMember) => (
                       <button 
                         key={`${crewMember.id}-${crewMember.job}`}
                         onClick={() => handleSearch(crewMember.name)}
@@ -274,7 +253,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
                   Awards
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-4">
-                  {show.awards.map((award: any, index: number) => (
+                  {show.awards.map((award, index) => (
                     <div key={index} className="bg-[var(--background)]/50 rounded-lg p-4 flex flex-col items-center text-center">
                       <div className="w-12 h-12 mb-3 bg-emerald-500/10 rounded-full flex items-center justify-center">
                         <FaTrophy className="text-2xl text-emerald-500" />
@@ -296,7 +275,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
                   Similar Shows
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-4">
-                  {show.similar.results.slice(0, 8).map((similar: any) => (
+                  {show.similar.results.slice(0, 8).map((similar) => (
                     <a 
                       href={`/tv/${similar.id}`} 
                       key={similar.id} 
@@ -314,21 +293,21 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
                         )}
                         {/* Updated Similarity Details Overlay */}
                         <div className="absolute inset-0 bg-black/80 opacity-0 group-hover:opacity-100 transition-opacity p-2 text-xs flex flex-col justify-center items-center text-center gap-1">
-                          {similar.similarity_details?.people_matches > 0 && (
+                          {(similar.similarity_details?.people_matches ?? 0) > 0 && (
                             <div className="text-blue-400">
-                              {similar.similarity_details.people_matches} Shared Cast/Crew
+                              {similar.similarity_details?.people_matches ?? 0} Shared Cast/Crew
                             </div>
                           )}
-                          {similar.similarity_details?.genre_matches > 0 && (
+                          {(similar.similarity_details?.genre_matches ?? 0) > 0 && (
                             <div className="text-purple-400">
-                              {similar.similarity_details.genre_matches} Similar Genres
+                              {similar.similarity_details?.genre_matches ?? 0} Similar Genres
                             </div>
                           )}
                           {similar.similarity_details?.all_genres_match && (
                             <div className="text-emerald-400">All Genres Match!</div>
                           )}
                           <div className="mt-2 font-semibold">
-                            Score: {Math.round(similar.similarity_score)}
+                            Score: {Math.round(similar.similarity_score ?? 0)}
                           </div>
                         </div>
                       </div>
@@ -431,7 +410,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
                 title="Networks"
                 value={
                   <div className="space-y-2">
-                    {show.networks.map((network: any) => (
+                    {show.networks.map((network) => (
                       <div key={network.id} className="flex items-center gap-2">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                         <span>{network.name}</span>

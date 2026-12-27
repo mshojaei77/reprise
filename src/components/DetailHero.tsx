@@ -1,12 +1,10 @@
 'use client';
 
 import { motion } from 'framer-motion';
-import Image from 'next/image';
 import { FiPlay, FiPlus, FiStar } from 'react-icons/fi';
 
 interface DetailHeroProps {
   title: string;
-  backdrop_path: string | null;
   poster_path: string | null;
   vote_average: number | undefined;
   release_date?: string;
@@ -19,7 +17,6 @@ interface DetailHeroProps {
 
 export default function DetailHero({
   title,
-  backdrop_path,
   poster_path,
   vote_average,
   release_date,

@@ -1,15 +1,15 @@
-interface AnimeResult {
+export interface AnimeResult {
     id: number;
     name: string;
     poster_path: string;
     vote_average: number;
 }
 
-interface AnimeResponse {
+export interface AnimeResponse {
     results: AnimeResult[];
 }
 
-interface MALAnimeNode {
+export interface MALAnimeNode {
     id: number;
     title: string;
     main_picture?: {
@@ -18,7 +18,7 @@ interface MALAnimeNode {
     mean?: number;
 }
 
-interface MALResponse {
+export interface MALResponse {
     data?: Array<{
         node: MALAnimeNode;
     }>;

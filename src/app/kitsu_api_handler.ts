@@ -11,7 +11,16 @@ interface KitsuResponse<T> {
     next?: string;
     last: string;
   };
-  included?: any[];
+  included?: KitsuResource[];
+}
+
+interface KitsuResource {
+  id: string;
+  type: string;
+  attributes: Record<string, unknown>;
+  relationships?: Record<string, {
+    data?: { id: string; type: string } | Array<{ id: string; type: string }> | null;
+  }>;
 }
 
 interface KitsuAnime {

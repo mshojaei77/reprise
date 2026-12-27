@@ -1,18 +1,17 @@
 import { motion } from 'framer-motion';
 import { FiPlay, FiPlus } from 'react-icons/fi';
 import { useRouter } from 'next/navigation';
+import type { CatalogItem } from '@/types/tmdb';
 
 interface ContentSectionProps {
   title: string;
   isLoading: boolean;
   activeTab: 'movies' | 'tv';
-  content: any[];
+  content: CatalogItem[];
 }
 
 export default function ContentSection({ title, isLoading, activeTab, content }: ContentSectionProps) {
   const router = useRouter();
-  const sectionId = title.toLowerCase().replace(/\s+/g, '-');
-
   const getSectionLabel = (title: string) => {
     switch (title) {
       case 'Trending':
@@ -56,7 +55,7 @@ export default function ContentSection({ title, isLoading, activeTab, content }:
         layout
         className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4"
       >
-        {content.map((item: any) => (
+        {content.map((item) => (
           <motion.div
             key={item.id}
             layout

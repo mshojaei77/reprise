@@ -1,6 +1,4 @@
-import { motion } from 'framer-motion';
-
-export default function MovieLoading() {
+export default function TVLoading() {
   return (
     <div className="min-h-screen p-4 md:p-8 animate-pulse">
       {/* Hero Section Skeleton */}

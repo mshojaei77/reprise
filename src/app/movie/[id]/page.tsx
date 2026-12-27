@@ -3,24 +3,13 @@
 import { use, useEffect, useState } from 'react';
 import { getMovieDetails } from '@/app/tmdb_api_handler';
 import DetailHero from '@/components/DetailHero';
-import Image from 'next/image';
+import type { MovieDetails, ProductionCountry } from '@/types/tmdb';
 import { 
   FaFilm, FaCalendarAlt, FaClock, 
   FaTheaterMasks, FaBuilding, FaMoneyBillWave,
   FaChartLine, FaGlobe, FaTrophy, FaPlay, FaUsers 
 } from 'react-icons/fa';
 import { useRouter } from 'next/navigation';
-
-interface CrewMember {
-  id: number;
-  name: string;
-  job: string;
-}
-
-interface ProductionCountry {
-  iso_3166_1: string;
-  name: string;
-}
 
 const InfoItem = ({ 
   title, 
@@ -51,7 +40,7 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
 
   // Unwrap params using React.use()
   const resolvedParams = use(params);
-  const [movie, setMovie] = useState<any>(null);
+  const [movie, setMovie] = useState<MovieDetails | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
@@ -96,7 +85,6 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
         <div className="backdrop-blur-sm bg-black/30 border-b border-white/10">
           <DetailHero
             title={movie.title}
-            backdrop_path={null}
             poster_path={movie.poster_path ? `https://image.tmdb.org/t/p/original${movie.poster_path}` : null}
             vote_average={movie.vote_average}
             release_date={movie.release_date}
@@ -118,7 +106,7 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
                   Videos
                 </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  {movie.videos.results.slice(0, 3).map((video: any) => (
+                  {movie.videos.results.slice(0, 3).map((video) => (
                     <div key={video.id} className="aspect-video relative group">
                       <div className="absolute inset-0 bg-center bg-cover rounded-lg"
                            style={{ backgroundImage: `url(https://img.youtube.com/vi/${video.key}/maxresdefault.jpg)` }}>
@@ -151,7 +139,7 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
                   Cast
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-4 overflow-x-auto">
-                  {movie.credits.cast.slice(0, 8).map((actor: any) => (
+                  {movie.credits.cast.slice(0, 8).map((actor) => (
                     <button 
                       key={actor.id}
                       onClick={() => handleSearch(actor.name)}
@@ -185,12 +173,12 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-4 overflow-x-auto">
                   {movie.credits.crew
-                    .filter((person: any) => 
+                    .filter((person) =>
                       ['Director', 'Producer', 'Executive Producer', 'Screenplay', 'Writer', 'Director of Photography', 'Original Music Composer']
-                      .includes(person.job) && person.profile_path
+                      .includes(person.job ?? '') && person.profile_path
                     )
                     .slice(0, 8)
-                    .map((crewMember: any) => (
+                    .map((crewMember) => (
                       <button 
                         key={`${crewMember.id}-${crewMember.job}`}
                         onClick={() => handleSearch(crewMember.name)}
@@ -219,7 +207,7 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
                   Awards
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-4">
-                  {movie.awards.map((award: any, index: number) => (
+                  {movie.awards.map((award, index) => (
                     <div key={index} className="bg-[var(--background)]/50 rounded-lg p-4 flex flex-col items-center text-center">
                       <div className="w-12 h-12 mb-3 bg-emerald-500/10 rounded-full flex items-center justify-center">
                         <FaTrophy className="text-2xl text-emerald-500" />
@@ -241,7 +229,7 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
                   Similar Movies
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-4">
-                  {movie.similar.results.slice(0, 8).map((similar: any) => (
+                  {movie.similar.results.slice(0, 8).map((similar) => (
                     <a 
                       href={`/movie/${similar.id}`} 
                       key={similar.id} 
@@ -259,21 +247,21 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
                         )}
                         {/* Updated Similarity Details Overlay */}
                         <div className="absolute inset-0 bg-black/80 opacity-0 group-hover:opacity-100 transition-opacity p-2 text-xs flex flex-col justify-center items-center text-center gap-1">
-                          {similar.similarity_details?.people_matches > 0 && (
+                          {(similar.similarity_details?.people_matches ?? 0) > 0 && (
                             <div className="text-blue-400">
-                              {similar.similarity_details.people_matches} Shared Cast/Crew
+                              {similar.similarity_details?.people_matches ?? 0} Shared Cast/Crew
                             </div>
                           )}
-                          {similar.similarity_details?.genre_matches > 0 && (
+                          {(similar.similarity_details?.genre_matches ?? 0) > 0 && (
                             <div className="text-purple-400">
-                              {similar.similarity_details.genre_matches} Similar Genres
+                              {similar.similarity_details?.genre_matches ?? 0} Similar Genres
                             </div>
                           )}
                           {similar.similarity_details?.all_genres_match && (
                             <div className="text-emerald-400">All Genres Match!</div>
                           )}
                           <div className="mt-2 font-semibold">
-                            Score: {Math.round(similar.similarity_score)}
+                            Score: {Math.round(similar.similarity_score ?? 0)}
                           </div>
                         </div>
                       </div>
@@ -347,7 +335,7 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
                 title="Production Companies"
                 value={
                   <div className="space-y-2">
-                    {movie.production_companies.map((company: any) => (
+                    {movie.production_companies.map((company) => (
                       <div key={company.id} className="flex items-center gap-2">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                         <span>{company.name}</span>

@@ -2,10 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Movie, TVShow } from '@/types/tmdb';
+import type { CatalogItem, CatalogResponse } from '@/types/tmdb';
 import Image from 'next/image';
 import Link from 'next/link';
-import { FiSearch, FiFilter, FiPlay, FiPlus, FiStar, FiChevronLeft, FiChevronRight, FiTrendingUp, FiCalendar, FiDollarSign, FiUsers } from 'react-icons/fi';
+import { FiSearch, FiStar, FiChevronLeft, FiChevronRight, FiTrendingUp, FiCalendar } from 'react-icons/fi';
 import { fetchAllContent, searchMulti } from '@/app/tmdb_api_handler';
 import ContentSection from '@/components/ContentSection';
 
@@ -64,20 +64,16 @@ const TV_GENRES = [
 ];
 
 // Add this utility function at the top of your file
-const ensureNumber = (value: any): string => {
+const ensureNumber = (value: number | string | undefined): string => {
   const num = Number(value);
-  return isNaN(num) ? '0' : num.toString();
+  return Number.isNaN(num) ? '0' : num.toString();
 };
 
 export default function Home() {
   const [activeTab, setActiveTab] = useState<'movies' | 'tv'>('movies');
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
-  const [allContent, setAllContent] = useState<{
-    movies: any[];
-    tvShows: any[];
-    totalPages: { movies: number; tvShows: number; }
-  } | null>(null);
+  const [allContent, setAllContent] = useState<CatalogResponse | null>(null);
   const [sortOption, setSortOption] = useState<SortOption>('trending');
 
   // Add new filter state
@@ -102,7 +98,7 @@ export default function Home() {
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 42; 
 
-  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [searchResults, setSearchResults] = useState<CatalogItem[]>([]);
   const [isSearching, setIsSearching] = useState(false);
 
   useEffect(() => {
@@ -129,7 +125,7 @@ export default function Home() {
         setSortOption('rating');
         try {
           const results = await searchMulti(searchQuery);
-          setSearchResults(results.results.map((item: any) => ({
+          setSearchResults(results.results.map((item) => ({
             ...item,
             metadata: {
               ...item,
@@ -152,7 +148,7 @@ export default function Home() {
   }, [searchQuery]);
 
   // Add this function before getSortedContent
-  const applyFilters = (content: any[]) => {
+  const applyFilters = (content: CatalogItem[]) => {
     return content.filter(item => {
       const metadata = item.metadata;
       const releaseDate = new Date(metadata?.release_date || metadata?.first_air_date || 0);
@@ -163,11 +159,11 @@ export default function Home() {
         releaseYear >= filters.yearRange.start &&
         releaseYear <= filters.yearRange.end &&
         // Rating filter
-        metadata?.vote_average >= filters.ratingRange.min &&
-        metadata?.vote_average <= filters.ratingRange.max &&
+        Number(metadata?.vote_average ?? 0) >= filters.ratingRange.min &&
+        Number(metadata?.vote_average ?? 0) <= filters.ratingRange.max &&
         // Votes filter
-        metadata?.vote_count >= filters.votesRange.min &&
-        metadata?.vote_count <= filters.votesRange.max &&
+        Number(metadata?.vote_count ?? 0) >= filters.votesRange.min &&
+        Number(metadata?.vote_count ?? 0) <= filters.votesRange.max &&
         // Language filter
         (filters.language === 'all' || metadata?.original_language === filters.language) &&
         // Genres filter
