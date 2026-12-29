@@ -6,8 +6,9 @@ import { normalizeArtworkSource, artworkContentType } from '../src/lib/media/art
 import { omdbPosterUrl } from '../src/lib/media/images.ts';
 import { artworkRetryDelayMs, classifyArtworkFailure, providerRecovered, shouldRequeueArtworkJob } from '../src/lib/media/artwork-recovery.ts';
 import { getTvmazeEpisodes, lookupTvmazeShowByImdb } from '../src/lib/services/tvmaze.ts';
-import { requestTraktRelated } from '../src/lib/providers/trakt-api.ts';
+import { traktAdapter, watchmodeAdapter } from '../src/lib/providers/adapters.ts';
 import { safeFetch } from '../src/lib/services/safe-fetch.ts';
+import { providerCanCacheArtwork, providerCanPersistMetadata } from '../src/lib/providers/policy.ts';
 
 const root = process.env.REPRISE_ASSET_DIR || path.resolve('data/assets');
 const statePath = path.join(root, '.artwork-cache-state.json');
@@ -54,10 +55,13 @@ async function loadState() {
     state.assets ??= {};
     state.providers ??= {};
     state.omdb ??= { day: '', requests: 0, checked: {}, failures: {} };
+    state.watchmode ??= { period: '', creditsUsed: 0, quota: null, quotaUsed: null };
     return state;
   }
   catch (error) {
-    if (error.code === 'ENOENT') return { version: 1, jobs: {}, assets: {}, providers: {}, omdb: { day: '', requests: 0, checked: {}, failures: {} } };
+    if (error.code === 'ENOENT') return { version: 1, jobs: {}, assets: {}, providers: {},
+      omdb: { day: '', requests: 0, checked: {}, failures: {} },
+      watchmode: { period: '', creditsUsed: 0, quota: null, quotaUsed: null } };
     throw new Error(`Artwork state cannot be read (${error.name}).`);
   }
 }
@@ -400,25 +404,55 @@ async function pacedTrakt(call) {
   return call();
 }
 
+let lastWatchmodeRequestAt = 0;
+async function pacedWatchmode(call) {
+  const wait = Math.max(0, 1000 - (Date.now() - lastWatchmodeRequestAt));
+  if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+  lastWatchmodeRequestAt = Date.now();
+  return call();
+}
+
 function cleanSummary(value) {
   return typeof value === 'string' ? value.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1800) : null;
 }
 
 async function saveProviderRecord(client, mediaId, provider, status, payload, retryAfterAt, lastError = null) {
+  if (!providerCanPersistMetadata(provider)) throw new Error('provider_policy_blocks_persistence');
   await client.query(`
     INSERT INTO media_provider_metadata
       (media_id, provider, status, payload, attempt_count, last_attempt_at, retry_after, fetched_at, last_error)
     VALUES ($1, $2, $3, $4::jsonb, 1, now(), $5, $6, $7)
     ON CONFLICT (media_id, provider) DO UPDATE SET
-      status = EXCLUDED.status,
-      payload = EXCLUDED.payload,
+      status = CASE
+        WHEN media_provider_metadata.status = 'complete' AND EXCLUDED.status = 'partial' THEN 'complete'
+        ELSE EXCLUDED.status
+      END,
+      payload = media_provider_metadata.payload || jsonb_strip_nulls(EXCLUDED.payload),
       attempt_count = media_provider_metadata.attempt_count + 1,
       last_attempt_at = now(),
       retry_after = EXCLUDED.retry_after,
-      fetched_at = COALESCE(EXCLUDED.fetched_at, media_provider_metadata.fetched_at),
+      fetched_at = CASE WHEN EXCLUDED.status = 'complete'
+        THEN COALESCE(EXCLUDED.fetched_at, media_provider_metadata.fetched_at)
+        ELSE media_provider_metadata.fetched_at END,
       last_error = EXCLUDED.last_error
   `, [mediaId, provider, status, JSON.stringify(payload), new Date(retryAfterAt),
     status === 'complete' || status === 'partial' ? new Date() : null, lastError]);
+}
+
+async function saveProviderFailure(client, mediaId, provider, status, retryAfterAt, lastError) {
+  if (!providerCanPersistMetadata(provider)) throw new Error('provider_policy_blocks_persistence');
+  await client.query(`
+    INSERT INTO media_provider_metadata
+      (media_id, provider, status, payload, attempt_count, last_attempt_at, retry_after, fetched_at, last_error)
+    VALUES ($1, $2, $3, '{}'::jsonb, 1, now(), $4, NULL, $5)
+    ON CONFLICT (media_id, provider) DO UPDATE SET
+      status = CASE WHEN media_provider_metadata.status IN ('complete', 'partial')
+        THEN media_provider_metadata.status ELSE EXCLUDED.status END,
+      attempt_count = media_provider_metadata.attempt_count + 1,
+      last_attempt_at = now(),
+      retry_after = EXCLUDED.retry_after,
+      last_error = EXCLUDED.last_error
+  `, [mediaId, provider, status, new Date(retryAfterAt), String(lastError ?? 'provider_failure').slice(0, 100)]);
 }
 
 async function enrichTvmaze(client, state, limit) {
@@ -439,17 +473,17 @@ async function enrichTvmaze(client, state, limit) {
   for (const row of rows.rows) {
     const show = await pacedTvmaze(() => lookupTvmazeShowByImdb(row.imdb_id));
     if (show.status === 'not_found') {
-      await saveProviderRecord(client, row.id, 'tvmaze', 'not_found', {}, Date.now() + 7 * 86400000, 'show_not_found');
+      await saveProviderFailure(client, row.id, 'tvmaze', 'not_found', Date.now() + 7 * 86400000, 'show_not_found');
       continue;
     }
     if (show.status === 'rate_limited') {
-      await saveProviderRecord(client, row.id, 'tvmaze', 'error', {}, Date.now() + show.retryAfterMs, 'rate_limited');
+      await saveProviderFailure(client, row.id, 'tvmaze', 'error', Date.now() + show.retryAfterMs, 'rate_limited');
       updateProviderHealth(state, 'tvmaze', 'metadata', 'rate_limited', 'rate_limited');
       failure += 1;
       continue;
     }
     if (show.status !== 'success') {
-      await saveProviderRecord(client, row.id, 'tvmaze', 'error', {}, Date.now() + 60 * 60000,
+      await saveProviderFailure(client, row.id, 'tvmaze', 'error', Date.now() + 60 * 60000,
         show.status === 'temporary_failure' ? show.code : show.status);
       updateProviderHealth(state, 'tvmaze', 'metadata', 'unavailable', show.status);
       failure += 1;
@@ -531,7 +565,11 @@ async function enrichFanart(client, state, limit) {
     await pacedTvmaze(async () => {
       const url = new URL('https://webservice.fanart.tv/v3.2/' + (row.kind === 'movie' ? 'movies/' : 'tv/') + encodeURIComponent(row.tmdb_id));
       if (row.kind === 'series') url.searchParams.set('source', 'tmdb');
-      const response = await safeFetch(url, { headers: { 'api-key': process.env.FANART_TV_API_KEY, Accept: 'application/json' },
+      const response = await safeFetch(url, { headers: {
+        'api-key': process.env.FANART_TV_API_KEY,
+        ...(process.env.FANART_TV_PERSONAL_API_KEY ? { 'client-key': process.env.FANART_TV_PERSONAL_API_KEY } : {}),
+        Accept: 'application/json',
+      },
         signal: AbortSignal.timeout(8000) }, ['webservice.fanart.tv']);
       if (response.status === 404) return { status: 'not_found' };
       if (response.status === 429) return { status: 'rate_limited', retryAfterMs: retryDelay(response, 0) };
@@ -540,13 +578,13 @@ async function enrichFanart(client, state, limit) {
       catch { return { status: 'invalid_response' }; }
     }).then(async result => {
       if (result.status === 'not_found') {
-        await saveProviderRecord(client, row.id, 'fanart', 'not_found', {}, Date.now() + 7 * 86400000, 'artwork_not_found');
+        await saveProviderFailure(client, row.id, 'fanart', 'not_found', Date.now() + 7 * 86400000, 'artwork_not_found');
         return;
       }
       if (result.status !== 'success') {
         const retryAt = result.status === 'rate_limited' ? Date.now() + result.retryAfterMs : Date.now() + 60 * 60000;
         const error = result.status === 'temporary_failure' ? result.code : result.status;
-        await saveProviderRecord(client, row.id, 'fanart', 'error', {}, retryAt, error);
+        await saveProviderFailure(client, row.id, 'fanart', 'error', retryAt, error);
         updateProviderHealth(state, 'fanart', 'metadata', result.status === 'rate_limited' ? 'rate_limited' : 'degraded', error);
         failure += 1;
         return;
@@ -577,7 +615,7 @@ async function enrichFanart(client, state, limit) {
       updateProviderHealth(state, 'fanart', 'metadata', 'healthy');
       success += 1;
     }).catch(async error => {
-      await saveProviderRecord(client, row.id, 'fanart', 'error', {}, Date.now() + 60 * 60000, error.cause?.code || error.name);
+      await saveProviderFailure(client, row.id, 'fanart', 'error', Date.now() + 60 * 60000, error.cause?.code || error.name);
       updateProviderHealth(state, 'fanart', 'metadata', 'unavailable', error.cause?.code || error.name);
       failure += 1;
     });
@@ -610,9 +648,11 @@ async function enrichTrakt(client, state, limit) {
   let success = 0;
   let failure = 0;
   for (const row of rows.rows) {
-    const result = await pacedTrakt(() => requestTraktRelated(row.kind, row.tmdb_id, clientId, safeFetch));
+    const result = await pacedTrakt(() => traktAdapter.operations.relatedTitles({
+      kind: row.kind, tmdbId: row.tmdb_id, clientId, fetcher: safeFetch,
+    }));
     if (result.status === 'not_found') {
-      await saveProviderRecord(client, row.id, 'trakt', 'not_found', {}, Date.now() + 7 * 86400000, 'related_titles_not_found');
+      await saveProviderFailure(client, row.id, 'trakt', 'not_found', Date.now() + 7 * 86400000, 'related_titles_not_found');
       continue;
     }
     if (result.status !== 'success') {
@@ -620,7 +660,7 @@ async function enrichTrakt(client, state, limit) {
         : result.status === 'authentication_failed' || result.status === 'authentication_required'
           ? Date.now() + 24 * 60 * 60 * 1000 : Date.now() + 60 * 60 * 1000;
       const error = result.status === 'temporary_failure' ? result.code : result.status;
-      await saveProviderRecord(client, row.id, 'trakt', 'error', {}, retryAt, error);
+      await saveProviderFailure(client, row.id, 'trakt', 'error', retryAt, error);
       updateProviderHealth(state, 'trakt', 'recommendations', result.status === 'rate_limited'
         ? 'rate_limited' : result.status === 'authentication_failed' || result.status === 'authentication_required'
           ? 'authentication_required' : 'degraded', error);
@@ -640,6 +680,104 @@ async function enrichTrakt(client, state, limit) {
     await saveState(state);
   }
   return { success, failure, candidates: rows.rows.length, enabled: true };
+}
+
+async function enrichWatchmode(client, state, limit) {
+  const apiKey = process.env.WATCHMODE_API_KEY?.trim();
+  if (!apiKey) return { success: 0, failure: 0, candidates: 0, enabled: false, creditsUsed: 0, creditLimit: 2500 };
+  if (!providerCanPersistMetadata('watchmode')) {
+    updateProviderHealth(state, 'watchmode', 'metadata', 'permission_required', 'provider_policy_blocks_persistence');
+    return { success: 0, failure: 0, candidates: 0, enabled: false, policyBlocked: true, creditsUsed: 0, creditLimit: 2500 };
+  }
+
+  const period = new Date().toISOString().slice(0, 7);
+  if (state.watchmode?.period !== period) {
+    state.watchmode = { period, creditsUsed: 0, quota: null, quotaUsed: null };
+  }
+  const configuredLimitValue = Number(process.env.REPRISE_WATCHMODE_MONTHLY_CREDIT_LIMIT);
+  const configuredLimit = Number.isFinite(configuredLimitValue)
+    ? Math.min(2500, Math.max(0, configuredLimitValue)) : 2500;
+  const providerQuota = Number(state.watchmode.quota);
+  const creditLimit = state.watchmode.quota === null || state.watchmode.quota === undefined || !Number.isFinite(providerQuota)
+    ? configuredLimit : Math.min(configuredLimit, Math.max(0, providerQuota));
+  const creditsUsed = Math.max(Number(state.watchmode.creditsUsed) || 0, Number(state.watchmode.quotaUsed) || 0);
+  state.watchmode.creditsUsed = creditsUsed;
+  if (creditsUsed + 2 > creditLimit) {
+    return { success: 0, failure: 0, candidates: 0, enabled: true, quotaReached: true, creditsUsed, creditLimit };
+  }
+
+  const rows = await client.query(`
+    SELECT media.id, identifier.external_id AS imdb_id,
+      EXISTS (SELECT 1 FROM interaction_state current WHERE current.media_id = media.id
+        AND (current.rating IS NOT NULL OR current.favorite OR current.liked OR current.watchlisted
+          OR current.would_recommend OR current.wants_to_rewatch)) AS personal,
+      COALESCE((SELECT max(CASE WHEN current.favorite THEN 5 WHEN current.liked THEN 4
+          WHEN current.would_recommend THEN 3 ELSE current.rating END)
+       FROM interaction_state current WHERE current.media_id = media.id
+         AND NOT current.hidden AND NOT current.not_interested), 0) AS taste_strength
+    FROM media_identifiers identifier
+    JOIN media ON media.id = identifier.media_id AND media.kind = identifier.kind
+    LEFT JOIN media_provider_metadata cached ON cached.media_id = media.id AND cached.provider = 'watchmode'
+    WHERE identifier.provider = 'imdb' AND identifier.external_id ~ '^tt[0-9]{7,10}$'
+      AND media.kind IN ('movie', 'series')
+      AND (EXISTS (SELECT 1 FROM interaction_state current WHERE current.media_id = media.id
+          AND (current.rating IS NOT NULL OR current.favorite OR current.liked OR current.watchlisted
+            OR current.would_recommend OR current.wants_to_rewatch))
+        OR cached.status = 'pending')
+      AND (cached.media_id IS NULL OR cached.retry_after IS NULL OR cached.retry_after <= now()
+        OR cached.status = 'pending')
+    ORDER BY COALESCE(cached.status = 'pending', false) DESC, personal DESC, taste_strength DESC, media.title, media.id
+    LIMIT $1
+  `, [Math.min(20, limit, Math.floor((creditLimit - creditsUsed) / 2))]);
+
+  let success = 0;
+  let failure = 0;
+  for (const row of rows.rows) {
+    if (state.watchmode.creditsUsed + 2 > creditLimit) break;
+    state.watchmode.creditsUsed += 2;
+    await saveState(state);
+    const result = await pacedWatchmode(() => watchmodeAdapter.operations.streamingAvailability({
+      imdbId: row.imdb_id, apiKey, fetcher: safeFetch,
+    }));
+    if (result.status === 'success') {
+      const payload = {
+        provider: 'watchmode',
+        imdbId: row.imdb_id,
+        sourceType: 'streaming_availability',
+        sources: result.value.sources,
+        regions: [...new Set(result.value.sources.map(source => source.region))],
+        attribution: 'Availability data from Watchmode',
+        checkedAt: result.value.checkedAt,
+        cacheUntil: result.value.cacheUntil,
+        creditCost: result.value.creditCost,
+      };
+      await saveProviderRecord(client, row.id, 'watchmode', 'complete', payload,
+        Date.parse(result.value.cacheUntil), result.value.sources.length ? null : 'no_sources_for_enabled_regions');
+      state.watchmode.quota = result.value.quota ?? state.watchmode.quota;
+      state.watchmode.quotaUsed = result.value.quotaUsed ?? state.watchmode.quotaUsed;
+      state.watchmode.creditsUsed = Math.max(state.watchmode.creditsUsed, Number(result.value.quotaUsed) || 0);
+      updateProviderHealth(state, 'watchmode', 'metadata', 'healthy');
+      success += 1;
+      continue;
+    }
+
+    const retryAt = result.status === 'rate_limited' ? Date.now() + (result.retryAfterMs ?? 60 * 60 * 1000)
+      : result.status === 'authentication_required' || result.status === 'authentication_failed'
+        ? Date.now() + 24 * 60 * 60 * 1000 : result.status === 'not_found'
+          ? Date.now() + 7 * 86400000 : Date.now() + 60 * 60 * 1000;
+    if (result.status === 'not_found') {
+      await saveProviderFailure(client, row.id, 'watchmode', 'not_found', retryAt, result.code ?? result.status);
+    } else {
+      await saveProviderFailure(client, row.id, 'watchmode', 'error', retryAt, result.code ?? result.status);
+    }
+    updateProviderHealth(state, 'watchmode', 'metadata', result.status === 'rate_limited' ? 'rate_limited'
+      : result.status === 'authentication_required' || result.status === 'authentication_failed' ? 'authentication_required'
+        : result.status === 'permission_required' ? 'permission_required' : 'degraded', result.code ?? result.status);
+    failure += 1;
+  }
+  await saveState(state);
+  return { success, failure, candidates: rows.rows.length, enabled: true,
+    creditsUsed: state.watchmode.creditsUsed, creditLimit };
 }
 
 async function fetchOmdbPoster(imdbId, state) {
@@ -802,6 +940,12 @@ async function download(job, options, state) {
     return;
   }
   const provider = providerForSource(job.source);
+  if (!providerCanCacheArtwork(provider)) {
+    job.status = 'permission_required';
+    job.lastError = 'provider_policy_blocks_artwork';
+    job.nextAttemptAt = Date.now() + 24 * 60 * 60 * 1000;
+    throw new Error(job.lastError);
+  }
   if (provider === 'tmdb' && process.env.REPRISE_TMDB_ARTWORK_CACHE_ALLOWED !== 'true') {
     job.status = 'permission_required';
     job.lastError = 'tmdb_artwork_cache_disabled';
@@ -1006,12 +1150,14 @@ async function processRun(options) {
     }
     if (client) await recheckFailedArtworkProviders(client, state);
     await saveState(state);
+    const watchmode = client ? await enrichWatchmode(client, state, options.limit)
+      : { success: 0, failure: 0, candidates: 0, enabled: false, creditsUsed: 0, creditLimit: 2500 };
     const queued = client
       ? await processQueuedArtworkJobs(client, options, state, checkpoint)
       : { processed: 0, successes: 0, failures: 0, recoveredStaleDownloads: 0, processedKeys: new Set() };
     if (client && queued.processed >= Math.min(500, options.limit)) {
       await checkpoint(true);
-      console.log(JSON.stringify({ queued, enrichment: 'deferred_for_artwork_backlog', cacheFiles: cacheUsageSnapshot.files,
+      console.log(JSON.stringify({ queued, enrichment: { deferred: 'artwork_backlog', watchmode }, cacheFiles: cacheUsageSnapshot.files,
         cacheBytes: cacheUsageSnapshot.bytes, omdbRequestsToday: state.omdb.requests, omdbDailyLimit }));
       return { queuedProcessed: queued.processed };
     }
@@ -1020,9 +1166,10 @@ async function processRun(options) {
           tvmaze: await enrichTvmaze(client, state, options.limit),
           fanart: await enrichFanart(client, state, options.limit),
           trakt: await enrichTrakt(client, state, options.limit),
+          watchmode,
         }
       : { tvmaze: { success: 0, failure: 0, candidates: 0 }, fanart: { success: 0, failure: 0, candidates: 0, enabled: false },
-        trakt: { success: 0, failure: 0, candidates: 0, enabled: false } };
+        trakt: { success: 0, failure: 0, candidates: 0, enabled: false }, watchmode };
     const discovered = client ? await discoverFromDatabase(client, state, options) : new Map();
     if (options.sourceUrl && !client) {
       const source = normalizeArtworkSource(options.sourceUrl);

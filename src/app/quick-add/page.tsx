@@ -12,6 +12,7 @@ import { personalMatches } from '@/lib/cinema/discovery';
 import { historyImport } from '@/lib/cinema/personal';
 import { QuickDeck, type DeckTitle } from '@/components/cinema/quick-deck';
 import { Suspense } from 'react';
+import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 
 export default async function QuickAdd({ searchParams }: { searchParams: Promise<Params> }) {
   const profile = await activeProfile();
@@ -60,7 +61,10 @@ async function Deck({ profile, history, params }: { profile: string; history: bo
     const title = titles.get(entry.id);
     if (!title) return null;
     return { ...entry, title: title.title, year: title.releaseYear, type: title.kind === 'movie' ? 'Movie' : 'TV Series',
-      image: await artwork(title.id) ?? title.posterUrl ?? null, fallbackImages: [title.omdbPosterUrl, title.fanartPosterUrl] };
+      image: await artwork(title.id) ?? title.posterUrl ?? null, fallbackImages: artworkFallbackSources('poster', [
+        { provider: 'omdb', source: title.omdbPosterUrl },
+        { provider: 'fanart', source: title.fanartPosterUrl },
+      ]) };
   }))).filter(item => item !== null);
   return <QuickDeck key={`${history}:${pageNumber(params)}:${cards[0]?.id}`} cards={cards}
     history={history} next={history ? '/history-import' : '/discover'} />;

@@ -2,22 +2,28 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { FiStar } from 'react-icons/fi';
 import { artwork, type Params, type State, type Title } from '@/lib/cinema/catalog';
+import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 import { CardActions, type CardContext } from './card-actions';
 import { SafeImage } from './safe-image';
 
-export function Hero({ title, label, children, image, posterImage, posterFallbackImage, posterFallbackFanartImage, backdropFallbackImage, featured = false, id, mediaId, heading: Heading = 'h1' }: {
+export function Hero({ title, label, children, image, posterImage, logoImage, posterFallbackSources = [], backdropFallbackSources = [], logoFallbackSources = [], featured = false, id, mediaId, heading: Heading = 'h1' }: {
   title: string; label?: string; children?: ReactNode; image?: string | null; posterImage?: string | null;
-  posterFallbackImage?: string | null; posterFallbackFanartImage?: string | null; backdropFallbackImage?: string | null;
+  logoImage?: string | null; posterFallbackSources?: Array<string | null | undefined>;
+  backdropFallbackSources?: Array<string | null | undefined>; logoFallbackSources?: Array<string | null | undefined>;
   featured?: boolean; id?: string; mediaId?: string | null;
   heading?: 'h1' | 'h2';
 }) {
   return <section id={id} className={`cinema-hero${featured ? ' featured' : ''}${posterImage ? ' with-poster' : ''}`}>
     {image && <SafeImage alt="" src={image} mediaId={mediaId} assetType="backdrop" queuePriority={featured ? 0 : 5}
-      fallbackSources={[backdropFallbackImage]}
+      fallbackSources={backdropFallbackSources}
       fallbackSrc="/images/backdrop-fallback.svg" fill preload={featured} unoptimized sizes="(max-width: 780px) 100vw, 80vw" />}
+    {logoImage && <span className="hero-logo">
+      <SafeImage alt={`${title} logo`} src={logoImage} mediaId={mediaId} assetType="logo" queuePriority={featured ? 0 : 5}
+        fallbackSources={logoFallbackSources} width={280} height={96} unoptimized />
+    </span>}
     {posterImage && <span className="hero-poster">
       <SafeImage alt="" src={posterImage} mediaId={mediaId} assetType="poster" queuePriority={featured ? 0 : 5}
-        fallbackSources={[posterFallbackImage, posterFallbackFanartImage]}
+        fallbackSources={posterFallbackSources}
         fill unoptimized sizes="(max-width: 780px) 32vw, 180px" priority={featured} />
     </span>}
     <div className="hero-copy">{label && <span className="eyebrow">✦ {label}</span>}
@@ -81,7 +87,8 @@ export async function MediaCard({ title, description, reason, href, state, showF
       href={href ?? `/catalog/${title.id}`} aria-label={`View ${title.title}${year ? ` (${year})` : ''}`}>
       {source ? <SafeImage alt="" src={source} mediaId={title.id} assetType={wide && title.backdropUrl ? 'backdrop' : 'poster'}
         queuePriority={wide ? 6 : 1}
-        fallbackSources={wide ? [title.fanartBackdropUrl] : [title.omdbPosterUrl, title.fanartPosterUrl]}
+        fallbackSources={wide ? artworkFallbackSources('backdrop', [{ provider: 'fanart', source: title.fanartBackdropUrl }])
+          : artworkFallbackSources('poster', [{ provider: 'omdb', source: title.omdbPosterUrl }, { provider: 'fanart', source: title.fanartPosterUrl }])}
         fallbackSrc={wide ? '/images/backdrop-fallback.svg' : undefined}
         fill unoptimized sizes="(max-width: 460px) 45vw, 190px" />
         : <span className="placeholder-still" aria-hidden="true" />}

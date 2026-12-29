@@ -1,3 +1,5 @@
+import { providerPolicies, type ProviderCapability, type ProviderPolicyState, type ProviderPolicy } from './policy';
+
 export type ProviderIntegrationState =
   | 'integrated'
   | 'credential_required'
@@ -6,12 +8,7 @@ export type ProviderIntegrationState =
   | 'unavailable'
   | 'not_integrated';
 
-export type ProviderPolicyState =
-  | 'allowed_with_attribution'
-  | 'allowed_with_restrictions'
-  | 'terms_unverified'
-  | 'permission_required'
-  | 'prohibited_for_intended_use';
+export type { ProviderPolicyState } from './policy';
 
 export type ProviderDefinition = {
   id: string;
@@ -22,6 +19,8 @@ export type ProviderDefinition = {
   documentationUrl: string;
   termsUrl: string;
   policy: ProviderPolicyState;
+  capabilityIds: readonly ProviderCapability[];
+  usagePolicy: ProviderPolicy;
   cachePolicy: string;
   attribution: string;
   verifiedAt?: string;
@@ -31,10 +30,11 @@ export type ProviderDefinition = {
 export const providerRegistry: ProviderDefinition[] = [
   {
     id: 'tmdb', name: 'TMDB', state: 'integrated', requiredEnv: ['TMDB_API_KEY'],
+    capabilityIds: providerPolicies.tmdb.capabilities, usagePolicy: providerPolicies.tmdb,
     capabilities: ['Movies and TV metadata', 'People and credits', 'Primary posters and backdrops'],
     documentationUrl: 'https://developer.themoviedb.org/',
     termsUrl: 'https://developer.themoviedb.org/docs/faq',
-    policy: 'terms_unverified',
+    policy: providerPolicies.tmdb.state,
     cachePolicy: 'Limited local-catalog image cache with a 30-day refresh; no catalog export or redistribution.',
     attribution: 'Non-commercial API use requires TMDB attribution.',
     verifiedAt: '2026-12-29',
@@ -50,9 +50,10 @@ export const providerRegistry: ProviderDefinition[] = [
   },
   {
     id: 'omdb', name: 'OMDb', state: 'integrated', requiredEnv: ['OMDB_API_KEY'],
+    capabilityIds: providerPolicies.omdb.capabilities, usagePolicy: providerPolicies.omdb,
     capabilities: ['Fallback posters', 'Awards text', 'IMDb rating and Metascore'],
     documentationUrl: 'https://www.omdbapi.com/', termsUrl: 'https://www.omdbapi.com/apikey.aspx',
-    policy: 'allowed_with_attribution', cachePolicy: 'Standard metadata endpoint; local poster caching under CC BY-NC 4.0; 700 requests/day worker cap.',
+    policy: providerPolicies.omdb.state, cachePolicy: 'Standard metadata endpoint; local poster caching under CC BY-NC 4.0; 700 requests/day worker cap.',
     attribution: 'OMDb and contributors, CC BY-NC 4.0.',
     verifiedAt: '2026-12-29',
     policyDetails: {
@@ -66,9 +67,10 @@ export const providerRegistry: ProviderDefinition[] = [
   },
   {
     id: 'tvmaze', name: 'TVmaze', state: 'integrated', requiredEnv: [],
-    capabilities: ['TV series and episode details', 'Episode images', 'Airing calendar'],
+    capabilityIds: providerPolicies.tvmaze.capabilities, usagePolicy: providerPolicies.tvmaze,
+    capabilities: ['TV series details', 'Episode images', 'Airing calendar'],
     documentationUrl: 'https://www.tvmaze.com/api', termsUrl: 'https://www.tvmaze.com/api/plans',
-    policy: 'allowed_with_attribution', cachePolicy: 'Refresh show and episode metadata hourly; respect public API throttling.',
+    policy: providerPolicies.tvmaze.state, cachePolicy: 'Refresh show and episode metadata hourly; respect public API throttling.',
     attribution: 'TVmaze data is CC BY-SA; link back to TVmaze.',
     verifiedAt: '2026-12-29',
     policyDetails: {
@@ -82,13 +84,14 @@ export const providerRegistry: ProviderDefinition[] = [
   },
   {
     id: 'fanart', name: 'Fanart.tv', state: 'integrated', requiredEnv: ['FANART_TV_API_KEY'],
-    capabilities: ['Alternative posters and backgrounds', 'Logos', 'Season artwork'],
+    capabilityIds: providerPolicies.fanart.capabilities, usagePolicy: providerPolicies.fanart,
+    capabilities: ['Alternative posters and backgrounds', 'Movie and TV logos'],
     documentationUrl: 'https://api.fanart.tv/', termsUrl: 'https://fanart.tv/terms-and-conditions/',
-    policy: 'allowed_with_attribution', cachePolicy: 'Use only returned images with contributor copyright attribution; use preview sizes for grids.',
+    policy: providerPolicies.fanart.state, cachePolicy: 'Use only returned images with contributor copyright attribution; use preview sizes for grids.',
     attribution: 'Keep per-image contributor copyright from Fanart.tv.',
     verifiedAt: '2026-12-29',
     policyDetails: {
-      authentication: 'Server-side FANART_TV_API_KEY project key.',
+      authentication: 'Server-side FANART_TV_API_KEY project key. FANART_TV_PERSONAL_API_KEY is optional.',
       personalUse: 'Community artwork is offered for media-center and project use; original copyrights remain with owners.',
       metadataCache: 'Only query local catalog identities.',
       artworkCache: 'Preview-sized image cache; keep each returned contributor copyright.',
@@ -98,9 +101,10 @@ export const providerRegistry: ProviderDefinition[] = [
   },
   {
     id: 'trakt', name: 'Trakt', state: 'integrated', requiredEnv: ['TRAKT_CLIENT_ID'],
+    capabilityIds: providerPolicies.trakt.capabilities, usagePolicy: providerPolicies.trakt,
     capabilities: ['Related-title recommendations based on locally rated or favorited titles'],
     documentationUrl: 'https://developer.trakt.tv/', termsUrl: 'https://developer.trakt.tv/docs/api-use-policy',
-    policy: 'allowed_with_restrictions', cachePolicy: 'Cache only related-title responses for locally rated or favorited titles; no catalog mirror or external feed.',
+    policy: providerPolicies.trakt.state, cachePolicy: 'Cache only related-title responses for locally rated or favorited titles; no catalog mirror or external feed.',
     attribution: 'Related-title discovery is labeled as Trakt data; TMDB IDs match results to the local catalog.',
     verifiedAt: '2026-12-29',
     policyDetails: {
@@ -114,11 +118,31 @@ export const providerRegistry: ProviderDefinition[] = [
     },
   },
   {
+    id: 'watchmode', name: 'Watchmode', state: process.env.WATCHMODE_API_KEY ? 'integrated' : 'credential_required',
+    requiredEnv: ['WATCHMODE_API_KEY'], capabilityIds: providerPolicies.watchmode.capabilities,
+    usagePolicy: providerPolicies.watchmode,
+    capabilities: ['Streaming availability and provider links'],
+    documentationUrl: 'https://api.watchmode.com/docs', termsUrl: 'https://api.watchmode.com/tc',
+    policy: providerPolicies.watchmode.state,
+    cachePolicy: 'Free Developer plan: non-image availability only, 30-day cache maximum, 2,500 credits/month, up to 3 account-enabled regions.',
+    attribution: 'Credit and link to Watchmode on every screen that displays availability.',
+    verifiedAt: '2026-12-29',
+    policyDetails: {
+      authentication: 'Server-side WATCHMODE_API_KEY via X-API-Key header; never exposed in browser requests.',
+      freePlan: 'Non-commercial use, attribution, 2,500 credits/month, and up to 3 countries selected in the account.',
+      cache: 'Non-image source rows only, refreshed or deleted within 30 days.',
+      images: 'Third-party image URLs returned by Watchmode are not licensed and are ignored.',
+      quota: 'Source lookup by IMDb ID costs 2 credits; worker caps monthly usage at the free-plan limit.',
+      accountSync: 'No account synchronization or external writes.',
+    },
+  },
+  {
     id: 'mal', name: 'MyAnimeList', state: 'terms_unverified', requiredEnv: ['MAL_CLIENT_ID'],
+    capabilityIds: providerPolicies.mal.capabilities, usagePolicy: providerPolicies.mal,
     capabilities: ['Anime metadata and cover art', 'Themes, studios, relations'],
     documentationUrl: 'https://myanimelist.net/apiconfig/references/api/v2',
     termsUrl: 'https://myanimelist.net/apiconfig/references/api/v2',
-    policy: 'terms_unverified', cachePolicy: 'Only query exact mapped IDs; cache policy and rate limits require current confirmation.',
+    policy: providerPolicies.mal.state, cachePolicy: 'Only query exact mapped IDs; do not persist data until usage and cache terms are verified.',
     attribution: 'MyAnimeList API source attribution.',
     verifiedAt: '2026-12-29',
     policyDetails: {
@@ -131,40 +155,45 @@ export const providerRegistry: ProviderDefinition[] = [
   },
   {
     id: 'kitsu', name: 'Kitsu', state: 'terms_unverified', requiredEnv: [],
+    capabilityIds: providerPolicies.kitsu.capabilities, usagePolicy: providerPolicies.kitsu,
     capabilities: ['Anime search and covers'],
     documentationUrl: 'https://github.com/hummingbird-me/api-docs',
     termsUrl: 'https://kitsu.app/terms-of-service',
-    policy: 'terms_unverified', cachePolicy: 'Existing legacy adapter has no active Reprise consumer; do not persist new data until policy review.',
+    policy: providerPolicies.kitsu.state, cachePolicy: 'No persisted data until terms and retention are verified.',
     attribution: 'Unverified for Reprise use.',
   },
   {
     id: 'jikan', name: 'Jikan', state: 'unavailable', requiredEnv: [],
+    capabilityIds: providerPolicies.jikan.capabilities, usagePolicy: providerPolicies.jikan,
     capabilities: ['Anime metadata'],
     documentationUrl: 'https://docs.api.jikan.moe/', termsUrl: 'https://github.com/jikan-me/jikan-rest/issues/613',
-    policy: 'terms_unverified', cachePolicy: 'Public API discontinuation was announced for October 2026; no adapter is active.',
+    policy: providerPolicies.jikan.state, cachePolicy: 'Public API discontinued October 2026; no adapter or self-hosted bypass is active.',
     attribution: 'No integration.',
   },
   {
     id: 'anilist', name: 'AniList', state: 'policy_restricted', requiredEnv: [],
+    capabilityIds: providerPolicies.anilist.capabilities, usagePolicy: providerPolicies.anilist,
     capabilities: ['Anime themes and relationships'],
     documentationUrl: 'https://docs.anilist.co/', termsUrl: 'https://docs.anilist.co/guide/terms-of-use',
-    policy: 'prohibited_for_intended_use', cachePolicy: 'Terms prohibit use as a competing tracker and backup or storage service.',
+    policy: providerPolicies.anilist.state, cachePolicy: 'Terms prohibit use as a competing tracker and backup or storage service.',
     attribution: 'Not activated.',
   },
   {
     id: 'wikimedia', name: 'Wikidata and Wikimedia Commons', state: 'terms_unverified', requiredEnv: [],
+    capabilityIds: providerPolicies.wikimedia.capabilities, usagePolicy: providerPolicies.wikimedia,
     capabilities: ['External identity mappings', 'Per-image person and historical artwork'],
     documentationUrl: 'https://www.wikidata.org/wiki/Wikidata:Data_access/en',
     termsUrl: 'https://commons.wikimedia.org/wiki/Commons:Reusing_content_outside_Wikimedia',
-    policy: 'permission_required', cachePolicy: 'Only use artwork after each file license and attribution are recorded.',
+    policy: providerPolicies.wikimedia.state, cachePolicy: 'Only use artwork after each file license and attribution are recorded.',
     attribution: 'Per-file creator and license required.',
   },
   {
     id: 'movielens-tag-genome', name: 'MovieLens Tag Genome', state: 'policy_restricted', requiredEnv: [],
+    capabilityIds: providerPolicies['movielens-tag-genome'].capabilities, usagePolicy: providerPolicies['movielens-tag-genome'],
     capabilities: ['Semantic story-tag relevance'],
     documentationUrl: 'https://grouplens.org/datasets/movielens/tag-genome-2021/',
     termsUrl: 'https://files.grouplens.org/datasets/tag-genome/README.txt',
-    policy: 'permission_required', cachePolicy: 'Research-only; redistribution prohibited and commercial use needs permission.',
+    policy: providerPolicies['movielens-tag-genome'].state, cachePolicy: 'Research-only; redistribution prohibited and commercial use needs permission.',
     attribution: 'Permission required before import.',
   },
 ];

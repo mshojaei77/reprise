@@ -11,7 +11,7 @@ COPY src/lib/db/schema.ts src/lib/db/url.ts ./src/lib/db/
 COPY src/lib/imdb ./src/lib/imdb
 COPY src/lib/media ./src/lib/media
 COPY src/lib/services/async.ts src/lib/services/tmdb-images.ts src/lib/services/provider-network.ts src/lib/services/provider-normalize.ts src/lib/services/safe-fetch.ts src/lib/services/tvmaze.ts ./src/lib/services/
-COPY src/lib/providers/trakt-api.ts ./src/lib/providers/trakt-api.ts
+COPY src/lib/providers/trakt-api.ts src/lib/providers/policy.ts src/lib/providers/contracts.ts src/lib/providers/watchmode.ts src/lib/providers/adapters.ts ./src/lib/providers/
 COPY deploy ./deploy
 USER node
 CMD ["npm", "run", "db:migrate"]

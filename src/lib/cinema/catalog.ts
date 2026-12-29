@@ -1,10 +1,12 @@
 import 'server-only';
+import { cache } from 'react';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { and, asc, desc, eq, gte, ilike, inArray, lte, sql, type SQL } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
-import { interactionEvents, interactionState, media, mediaProviderMetadata } from '@/lib/db/schema';
-import { artworkContentType } from '@/lib/media/artwork-source';
+import { artworkSelections, interactionEvents, interactionState, media, mediaProviderMetadata } from '@/lib/db/schema';
+import { activeProfile } from '@/lib/local-session';
+import { artworkContentType, localArtworkDeliveryUrl } from '@/lib/media/artwork-source';
 import { EMBEDDING_REVISION } from '@/lib/recommender-model';
 import { isDisplayableCatalogTitle } from './catalog-title';
 import { storyThemePatterns } from './story-themes';
@@ -69,9 +71,25 @@ export function pageNumber(params: Params) {
   return Number.isInteger(number) && number > 0 && number <= 10000 ? number : 1;
 }
 
+const selectedArtworkForProfile = cache(async (profileId: string, mediaId: string, assetType: 'poster' | 'backdrop' | 'logo') => {
+  const db = getDatabase();
+  const [selection] = db ? await db.select({ sourceUrl: artworkSelections.sourceUrl }).from(artworkSelections).where(and(
+    eq(artworkSelections.profileId, profileId), eq(artworkSelections.mediaId, mediaId),
+    eq(artworkSelections.assetType, assetType),
+  )).limit(1) : [];
+  return selection ? localArtworkDeliveryUrl(selection.sourceUrl, { mediaId, assetType, priority: 0 }) : null;
+});
+
 export async function artwork(id: string, backdrop = false) {
+  if (!UUID.test(id)) return null;
+  const profile = await activeProfile();
+  const assetType = backdrop ? 'backdrop' : 'poster';
+  if (profile) {
+    const selected = await selectedArtworkForProfile(profile, id, assetType);
+    if (selected) return selected;
+  }
   const root = process.env.REPRISE_ASSET_DIR;
-  if (!root || !UUID.test(id)) return null;
+  if (!root) return null;
   const filename = `${id}${backdrop ? '-backdrop' : ''}.webp`;
   let file;
   try {
@@ -87,6 +105,12 @@ export async function artwork(id: string, backdrop = false) {
   } finally {
     await file?.close().catch(() => {});
   }
+}
+
+export async function logoArtwork(id: string) {
+  if (!UUID.test(id)) return null;
+  const profile = await activeProfile();
+  return profile ? selectedArtworkForProfile(profile, id, 'logo') : null;
 }
 
 export async function titlesById(ids: string[]) {

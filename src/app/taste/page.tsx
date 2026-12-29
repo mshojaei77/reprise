@@ -10,6 +10,7 @@ import { displayPeople, personalPeople } from '@/lib/cinema/people';
 import { initialPreferenceReview } from '@/lib/cinema/preference-catalog';
 import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
 import { Shelf } from '@/components/cinema/ui';
+import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 
 export default async function Taste() {
   const profile = await activeProfile();
@@ -58,7 +59,12 @@ async function TastePortrait({ profile }: { profile: string }) {
         {items.length ? <div className="motif-tiles">{items.map(interest => {
           const title = titles.get(interest.representativeMediaId);
           const image = title ? title.backdropUrl ?? title.posterUrl : interest.representativeArtwork;
-          const posterFallbacks = title?.backdropUrl ? [title.fanartBackdropUrl] : [title?.omdbPosterUrl, title?.fanartPosterUrl];
+          const posterFallbacks = title?.backdropUrl ? artworkFallbackSources('backdrop', [
+            { provider: 'fanart', source: title.fanartBackdropUrl },
+          ]) : artworkFallbackSources('poster', [
+            { provider: 'omdb', source: title?.omdbPosterUrl },
+            { provider: 'fanart', source: title?.fanartPosterUrl },
+          ]);
           return <Link key={interest.canonicalThemeId} className="motif-tile"
             href={`/discover?story=${encodeURIComponent(interest.canonicalThemeId)}`}>
             {image && <SafeImage alt="" src={image} mediaId={title?.id} assetType={title?.backdropUrl ? 'backdrop' : 'poster'}

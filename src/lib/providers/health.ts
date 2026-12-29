@@ -7,10 +7,12 @@ type HealthStatus = 'healthy' | 'degraded' | 'unavailable' | 'not_tested' | 'aut
 
 export async function providerHealthSnapshot() {
   const root = process.env.REPRISE_ASSET_DIR;
-  if (!root) return { providers: {}, cacheFiles: 0, cacheBytes: 0, artworkByType: {}, omdbRequests: 0, dailyLimit: 700, failures: {} };
+  if (!root) return { providers: {}, cacheFiles: 0, cacheBytes: 0, artworkByType: {},
+    omdbRequests: 0, dailyLimit: 700, watchmodeCreditsUsed: 0, watchmodeCreditLimit: 2500, failures: {} };
   let state: {
     providers?: Record<string, Record<string, { status?: HealthStatus }>>;
     omdb?: { requests?: number };
+    watchmode?: { creditsUsed?: number; quota?: number | null; quotaUsed?: number | null };
     jobs?: Record<string, { source?: string; status?: string; lastError?: string }>;
     assets?: Record<string, { assetTypes?: string[] }>;
   } = {};
@@ -39,6 +41,9 @@ export async function providerHealthSnapshot() {
     artworkByType,
     omdbRequests: state.omdb?.requests ?? 0,
     dailyLimit: Math.min(900, Number(process.env.REPRISE_OMDB_DAILY_LIMIT) || 700),
+    watchmodeCreditsUsed: state.watchmode?.creditsUsed ?? 0,
+    watchmodeCreditLimit: Number.isFinite(Number(process.env.REPRISE_WATCHMODE_MONTHLY_CREDIT_LIMIT))
+      ? Math.min(2500, Math.max(0, Number(process.env.REPRISE_WATCHMODE_MONTHLY_CREDIT_LIMIT))) : 2500,
     failures,
   };
 }

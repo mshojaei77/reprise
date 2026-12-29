@@ -10,7 +10,7 @@ import { lookupTvmazeShowByImdb } from '@/lib/services/tvmaze';
 import { artworkContentType } from '@/lib/media/artwork-source';
 
 export type ProbeStatus = 'healthy' | 'unavailable' | 'rate_limited' | 'authentication_required'
-  | 'permission_required' | 'not_found' | 'not_configured' | 'not_requested' | 'invalid_response';
+  | 'permission_required' | 'not_found' | 'not_configured' | 'not_requested' | 'not_tested' | 'invalid_response';
 
 export type ProviderProbe = {
   provider: string;
@@ -136,6 +136,9 @@ export async function probeProviders(): Promise<ProviderProbe[]> {
     })(),
     providerHealthSnapshot(),
   ]);
+  const watchmodeMetadata: ProbeStatus = process.env.WATCHMODE_API_KEY
+    ? (cache.providers.watchmode?.metadata?.status as ProbeStatus | undefined) ?? 'not_tested'
+    : 'not_configured';
 
   return [
     { provider: 'tmdb', metadata: tmdbResult.status, artwork: await imageProbe(tmdbImageUrl, 'image.tmdb.org'), checkedAt },
@@ -145,5 +148,7 @@ export async function probeProviders(): Promise<ProviderProbe[]> {
     { provider: 'trakt', metadata: traktStatus, artwork: 'not_requested', checkedAt },
     { provider: 'tvmaze', metadata: tvmazeStatus, artwork: tvmazeArtwork, checkedAt },
     { provider: 'mal', metadata: malResult.status, artwork: malArtwork, checkedAt },
+    { provider: 'watchmode', metadata: watchmodeMetadata, artwork: 'not_requested', checkedAt,
+      detail: 'Health is reported from the background worker to avoid spending streaming-availability credits on probes.' },
   ];
 }

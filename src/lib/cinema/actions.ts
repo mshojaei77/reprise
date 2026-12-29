@@ -7,7 +7,8 @@ import { getDatabase } from '@/lib/db/connection';
 import { appendInteractions, appendInteractionsInTransaction } from '@/lib/db/interactions';
 import {
   artworkSelections, collections, collectionItems, interactionEvents, media, personalHistoryConfirmationBatchItems,
-  personalHistoryConfirmationBatches, personalHistoryImportDecisions, personalHistoryImports, personalRatingImports, profiles,
+  mediaIdentifiers, mediaProviderMetadata, personalHistoryConfirmationBatches, personalHistoryImportDecisions,
+  personalHistoryImports, personalRatingImports, profiles,
   tastePreferences,
 } from '@/lib/db/schema';
 import { activeProfile } from '@/lib/local-session';
@@ -599,4 +600,35 @@ export async function clearArtworkSelection(_: Feedback, form: FormData): Promis
   revalidatePath('/', 'layout');
   revalidatePath('/catalog/' + mediaId);
   return { message: 'Automatic artwork restored.' };
+}
+
+export async function queueWatchmodeAvailability(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const mediaId = field(form, 'mediaId');
+  if (!profile || !db || !UUID.test(mediaId)) return { message: 'Availability lookup is unavailable.', error: true };
+  if (!process.env.WATCHMODE_API_KEY) return { message: 'Watchmode is not configured in provider integrations.', error: true };
+  const [identifier] = await db.select({ id: mediaIdentifiers.externalId }).from(mediaIdentifiers)
+    .where(and(eq(mediaIdentifiers.mediaId, mediaId), eq(mediaIdentifiers.provider, 'imdb'))).limit(1);
+  if (!identifier?.id || !/^tt\d{7,10}$/.test(identifier.id)) {
+    return { message: 'This title does not have a verified IMDb mapping for Watchmode.', error: true };
+  }
+  const [cached] = await db.select({ status: mediaProviderMetadata.status, retryAfter: mediaProviderMetadata.retryAfter })
+    .from(mediaProviderMetadata).where(and(eq(mediaProviderMetadata.mediaId, mediaId),
+      eq(mediaProviderMetadata.provider, 'watchmode'))).limit(1);
+  if (cached?.status === 'complete' && cached.retryAfter && cached.retryAfter.getTime() > Date.now()) {
+    return { message: 'Streaming availability is already current.' };
+  }
+  try {
+    await db.insert(mediaProviderMetadata).values({
+      mediaId, provider: 'watchmode', status: 'pending', payload: {}, retryAfter: new Date(0), lastError: null,
+    }).onConflictDoUpdate({
+      target: [mediaProviderMetadata.mediaId, mediaProviderMetadata.provider],
+      set: { status: 'pending', retryAfter: new Date(0), lastError: null },
+    });
+    revalidatePath('/catalog/' + mediaId);
+    return { message: 'Availability lookup queued. This page will show the result after the background worker refreshes it.' };
+  } catch {
+    return { message: 'Could not queue the Watchmode lookup.', error: true };
+  }
 }

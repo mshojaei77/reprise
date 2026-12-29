@@ -64,6 +64,7 @@ export default async function Settings() {
               {provider.requiredEnv.length > 0 && <p>Credentials configured: {configured ? 'yes' : 'no'}.</p>}
               <p>{provider.id === 'trakt' ? 'Related titles: ' : 'Metadata: '}{metadataStatus} · Artwork: {artworkStatus}</p>
               <p>{provider.capabilities.join(' · ')}</p>
+              <p>Usage policy: {provider.usagePolicy.state.replaceAll('_', ' ')}.</p>
               <p>{provider.cachePolicy}</p>
               <p>{provider.attribution}</p>
               <a className="cinema-text-link" href={provider.documentationUrl} rel="noreferrer">Provider documentation</a>
@@ -78,6 +79,8 @@ export default async function Settings() {
           {providerHealth.artworkByType.poster ?? 0} posters · {providerHealth.artworkByType.backdrop ?? 0} backdrops ·
           {providerHealth.artworkByType.portrait ?? 0} portraits · {providerHealth.artworkByType.episode ?? 0} episode stills.</p>
         <p>OMDb worker requests today: {providerHealth.omdbRequests}/{providerHealth.dailyLimit}.</p>
+        <p>Watchmode credits this UTC month: {providerHealth.watchmodeCreditsUsed}/{providerHealth.watchmodeCreditLimit}.
+          The worker requests availability only for mapped IMDb titles and caches non-image rows for up to 30 days.</p>
         <RepairArtworkControl />
       </div>
     </details>

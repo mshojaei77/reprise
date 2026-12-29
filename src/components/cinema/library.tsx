@@ -8,6 +8,7 @@ import { changeCollection } from '@/lib/cinema/actions';
 import { collectionList, library, libraryTabs, type LibraryTab } from '@/lib/cinema/personal';
 import { activeProfile } from '@/lib/local-session';
 import { SafeImage } from '@/components/cinema/safe-image';
+import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 
 export async function Library({ params, queue = false }: { params: Params; queue?: boolean }) {
   const profile = await activeProfile();
@@ -61,7 +62,12 @@ export async function Library({ params, queue = false }: { params: Params; queue
           const image = cover && (cover.backdropUrl ?? cover.posterUrl);
           return <Link className="cinema-card" href={`/library/collections/${list.id}`} key={list.id}>
             {image ? <SafeImage alt="" src={image} mediaId={cover?.id} assetType={cover?.backdropUrl ? 'backdrop' : 'poster'} queuePriority={3}
-              fallbackSources={cover?.backdropUrl ? [cover.fanartBackdropUrl] : [cover?.omdbPosterUrl, cover?.fanartPosterUrl]}
+              fallbackSources={cover?.backdropUrl ? artworkFallbackSources('backdrop', [
+                { provider: 'fanart', source: cover.fanartBackdropUrl },
+              ]) : artworkFallbackSources('poster', [
+                { provider: 'omdb', source: cover?.omdbPosterUrl },
+                { provider: 'fanart', source: cover?.fanartPosterUrl },
+              ])}
               fallbackSrc={cover?.backdropUrl ? '/images/backdrop-fallback.svg' : undefined} fill unoptimized sizes="300px" />
               : <span aria-hidden="true" className="placeholder-still" />}
             <h3>{list.name}</h3><span className="cinema-meta">{list.count} titles</span>

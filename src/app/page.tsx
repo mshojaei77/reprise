@@ -11,6 +11,7 @@ import { displayPeople, personalPeople } from '@/lib/cinema/people';
 import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
 import { revisitCandidates } from '@/lib/cinema/revisit';
 import { RatingBadge } from '@/components/cinema/ui';
+import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 
 export default async function Home() {
   const profile = await activeProfile();
@@ -45,8 +46,13 @@ async function NextWatch({ profile }: { profile: string }) {
     {featured ? <Hero title={featured.title.title} label="Tonight’s pick" featured mediaId={featured.title.id}
       image={await artwork(featured.title.id, true) ?? featured.title.backdropUrl}
       posterImage={await artwork(featured.title.id) ?? featured.title.posterUrl}
-      posterFallbackImage={featured.title.omdbPosterUrl} posterFallbackFanartImage={featured.title.fanartPosterUrl}
-      backdropFallbackImage={featured.title.fanartBackdropUrl}>
+      posterFallbackSources={artworkFallbackSources('poster', [
+        { provider: 'omdb', source: featured.title.omdbPosterUrl },
+        { provider: 'fanart', source: featured.title.fanartPosterUrl },
+      ])}
+      backdropFallbackSources={artworkFallbackSources('backdrop', [
+        { provider: 'fanart', source: featured.title.fanartBackdropUrl },
+      ])}>
       <p className="cinema-meta">{metadata(featured.title)}</p>
       <p className="hero-reason">{featured.description}</p>
       <RatingBadge title={featured.title} prominent />
@@ -84,7 +90,10 @@ async function HomeArchive({ profile }: { profile: string }) {
         } as Record<string, string>)[event.kind] ?? 'Rated';
         return <li key={event.id}><Link href={`/catalog/${title.id}`}>
           <span className="recent-image">{image && <SafeImage alt="" src={image} mediaId={title.id} assetType="poster" queuePriority={6}
-            fallbackSources={[titles.get(title.id)?.omdbPosterUrl, titles.get(title.id)?.fanartPosterUrl]}
+            fallbackSources={artworkFallbackSources('poster', [
+              { provider: 'omdb', source: titles.get(title.id)?.omdbPosterUrl },
+              { provider: 'fanart', source: titles.get(title.id)?.fanartPosterUrl },
+            ])}
             fill unoptimized sizes="48px" />}</span>
           <span><strong>{title.title}</strong><small>{label} · {event.occurredAt.toISOString().slice(0, 10)}</small></span>
         </Link></li>;
@@ -110,7 +119,12 @@ async function HomeTasteSidebar({ profile }: { profile: string }) {
         return <Link key={interest.canonicalThemeId} className="sidebar-story-tile"
           href={`/discover?story=${encodeURIComponent(interest.canonicalThemeId)}`}>
           {image && <SafeImage alt="" src={image} mediaId={title?.id} assetType={backdrop ? 'backdrop' : 'poster'} queuePriority={2}
-            fallbackSources={backdrop ? [title?.fanartBackdropUrl] : [title?.omdbPosterUrl, title?.fanartPosterUrl]}
+            fallbackSources={backdrop ? artworkFallbackSources('backdrop', [
+              { provider: 'fanart', source: title?.fanartBackdropUrl },
+            ]) : artworkFallbackSources('poster', [
+              { provider: 'omdb', source: title?.omdbPosterUrl },
+              { provider: 'fanart', source: title?.fanartPosterUrl },
+            ])}
             fill unoptimized sizes="140px" loading="lazy" />}
           <strong>{interest.displayLabel}</strong>
         </Link>;

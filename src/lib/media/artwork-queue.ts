@@ -4,6 +4,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
 import { artworkJobs } from '@/lib/db/schema';
 import { providerHealthSnapshot } from '@/lib/providers/health';
+import { providerCanCacheArtwork } from '@/lib/providers/policy';
 import { artworkCacheKey } from './artwork-cache-key';
 import { normalizeArtworkSource } from './artwork-source';
 import { shouldRequeueArtworkJob, type ArtworkJobState, type ArtworkProviderHealth } from './artwork-recovery';
@@ -55,7 +56,8 @@ export function collectArtworkRequests(payload: unknown, provider: string, media
       if (assetType && typeof child === 'string') {
         const source = normalizeArtworkSource(child);
         const sourceProvider = source ? hostProviders[new URL(source).hostname] : undefined;
-        if (source && sourceProvider === provider && (provider !== 'tmdb' || process.env.REPRISE_TMDB_ARTWORK_CACHE_ALLOWED === 'true')) {
+        if (source && sourceProvider === provider && providerCanCacheArtwork(provider)
+          && (provider !== 'tmdb' || process.env.REPRISE_TMDB_ARTWORK_CACHE_ALLOWED === 'true')) {
           const item = value as Record<string, unknown>;
           found.set(source, {
             source,
@@ -79,7 +81,9 @@ export async function enqueueArtworkJob(input: ArtworkQueueInput) {
   const source = normalizeArtworkSource(input.source);
   if (!db || !source) return { queued: false, state: 'not_requested' as ArtworkJobState };
   const provider = hostProviders[new URL(source).hostname];
-  if (!provider) return { queued: false, state: 'permission_required' as ArtworkJobState };
+  if (!provider || !providerCanCacheArtwork(provider)) {
+    return { queued: false, state: 'permission_required' as ArtworkJobState };
+  }
   const mediaId = input.mediaId && mediaIdPattern.test(input.mediaId) ? input.mediaId : null;
   const assetType = input.assetType && assetTypes.has(input.assetType) ? input.assetType : 'unknown';
   const attribution = typeof input.attribution === 'string' ? input.attribution.trim().slice(0, 500) || null : null;
@@ -152,7 +156,7 @@ export async function enqueueArtworkRequests(
     const source = normalizeArtworkSource(input.source);
     if (!source) continue;
     const provider = hostProviders[new URL(source).hostname];
-    if (!provider) continue;
+    if (!provider || !providerCanCacheArtwork(provider)) continue;
     const assetKey = artworkCacheKey(source);
     const previous = unique.get(assetKey);
     const priority = Number.isFinite(input.priority) ? Math.min(1000, Math.max(0, Math.trunc(input.priority!))) : 10;
