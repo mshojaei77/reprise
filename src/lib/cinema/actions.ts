@@ -1,0 +1,602 @@
+'use server';
+
+import { randomUUID } from 'node:crypto';
+import { revalidatePath } from 'next/cache';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { getDatabase } from '@/lib/db/connection';
+import { appendInteractions, appendInteractionsInTransaction } from '@/lib/db/interactions';
+import {
+  artworkSelections, collections, collectionItems, interactionEvents, media, personalHistoryConfirmationBatchItems,
+  personalHistoryConfirmationBatches, personalHistoryImportDecisions, personalHistoryImports, personalRatingImports, profiles,
+  tastePreferences,
+} from '@/lib/db/schema';
+import { activeProfile } from '@/lib/local-session';
+import { normalizeArtworkSource } from '@/lib/media/artwork-source';
+import { effectiveEvent, UUID, viewingKinds } from './catalog';
+import {
+  historyConfirmations, historyDecisionChanges, historyUndoItems, type HistoryImportDecision,
+} from './history-import-state';
+
+export type Feedback = { message: string; error?: boolean; undoEventId?: string; batchId?: string };
+type EventInput = Parameters<typeof appendInteractions>[2][number];
+type TastePreferenceInput = typeof tastePreferences.$inferInsert;
+const preferenceDimensions = new Set(['genre', 'subgenre', 'theme', 'combination', 'mediaType', 'language', 'era', 'creator']);
+const preferenceStates = new Set(['strong', 'interested', 'neutral', 'less', 'excluded']);
+const signalEvents = {
+  liked: ['liked', 'like_removed'],
+  loved: ['favorite_added', 'favorite_removed'],
+  wantsToRewatch: ['rewatch_intent_submitted', 'rewatch_intent_removed'],
+  wouldRecommend: ['would_recommend', 'recommendation_intent_removed'],
+  watchlist: ['watchlist_added', 'watchlist_removed'],
+  interested: ['interest_restored', 'not_interested'],
+  visible: ['item_unhidden', 'item_hidden'],
+} as const;
+
+function field(form: FormData, key: string) {
+  const value = form.get(key);
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function selectedImportIds(form: FormData) {
+  return [...new Set(form.getAll('externalId')
+    .filter((value): value is string => typeof value === 'string')
+    .map(value => value.trim()).filter(Boolean))];
+}
+
+async function saveImportDecision(
+  tx: Parameters<Parameters<NonNullable<ReturnType<typeof getDatabase>>['transaction']>[0]>[0],
+  profileId: string,
+  provider: string,
+  decision: 'reviewing' | 'confirmed_unknown_dates' | 'ratings_only',
+) {
+  await tx.insert(personalHistoryImports).values({ profileId, provider, decision })
+    .onConflictDoUpdate({
+      target: [personalHistoryImports.profileId, personalHistoryImports.provider],
+      set: { decision, updatedAt: new Date() },
+    });
+}
+
+export async function reconcileHistoryImport(_: Feedback, form: FormData): Promise<Feedback> {
+  return reconcileHistory(form, true);
+}
+
+export async function reviewHistoryCard(externalId: string, operation: 'confirm-selected' | 'exclude-selected' | 'restore-selected') {
+  const form = new FormData();
+  form.set('provider', 'imdb');
+  form.set('externalId', externalId);
+  form.set('operation', operation);
+  return reconcileHistory(form, false);
+}
+
+async function reconcileHistory(form: FormData, refresh: boolean): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const operation = field(form, 'operation');
+  const provider = field(form, 'provider');
+  const selected = selectedImportIds(form);
+  if (!profile || !db) return { message: 'Sign in to reconcile personal history.', error: true };
+  if (!provider || provider.length > 80 ||
+      !['confirm-all', 'confirm-selected', 'exclude-selected', 'restore-selected', 'ratings-only'].includes(operation)) {
+    return { message: 'Choose a valid history-import action.', error: true };
+  }
+  if (selected.length > 100) return { message: 'Select at most 100 titles per operation.', error: true };
+  if (operation.endsWith('-selected') && !selected.length) {
+    return { message: 'Select at least one imported title.', error: true };
+  }
+
+  try {
+    const result = await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      await tx.insert(personalHistoryImports).values({ profileId: profile, provider, decision: 'reviewing' })
+        .onConflictDoNothing();
+      const imported = await tx.select({
+        externalId: personalRatingImports.externalId,
+        mediaId: personalRatingImports.mediaId,
+      }).from(personalRatingImports).where(and(
+        eq(personalRatingImports.profileId, profile),
+        eq(personalRatingImports.provider, provider),
+      )).orderBy(personalRatingImports.externalId).for('update');
+      if (!imported.length) return { message: 'No matching personal ratings were found for this import.', error: true };
+
+      const existingDecisions = await tx.select({
+        externalId: personalHistoryImportDecisions.externalId,
+        decision: personalHistoryImportDecisions.decision,
+        batchId: personalHistoryImportDecisions.batchId,
+      }).from(personalHistoryImportDecisions).where(and(
+        eq(personalHistoryImportDecisions.profileId, profile),
+        eq(personalHistoryImportDecisions.provider, provider),
+      ));
+      const decisionMap = new Map(existingDecisions.map(item => [item.externalId, item]));
+      const entries = imported.map(item => ({
+        ...item,
+        decision: decisionMap.get(item.externalId)?.decision ?? 'reviewing' as HistoryImportDecision,
+        batchId: decisionMap.get(item.externalId)?.batchId ?? null,
+      }));
+
+      if (operation === 'ratings-only') {
+        await saveImportDecision(tx, profile, provider, 'ratings_only');
+        return { message: 'Ratings remain ratings only; no viewing events were added.', error: false };
+      }
+
+      if (operation === 'confirm-all' || operation === 'confirm-selected') {
+        if (operation === 'confirm-selected' && entries.some(item =>
+          selected.includes(item.externalId) && item.mediaId === null)) {
+          return { message: 'A selected title has no catalog match. Exclude it or resolve the catalog match before confirming.', error: true };
+        }
+        const candidates = historyConfirmations(entries, operation === 'confirm-selected' ? selected : undefined);
+        if (candidates === null) return { message: 'One or more selected titles are not in this import.', error: true };
+        if (!candidates.length) return { message: 'No selected titles are awaiting a viewing decision.', error: true };
+        const batchId = randomUUID();
+        const now = new Date();
+        const [batch] = await tx.insert(personalHistoryConfirmationBatches).values({
+          id: batchId, profileId: profile, provider,
+        }).returning();
+        const inputs: EventInput[] = candidates.map(item => ({
+          mediaId: item.mediaId!,
+          kind: 'watch_date_unknown',
+          occurredAt: now,
+          idempotencyKey: randomUUID(),
+          source: 'history-import-confirmation',
+          context: { provider, externalId: item.externalId, viewingDateKnown: false },
+        }));
+        const events = await appendInteractionsInTransaction(tx, profile, inputs);
+        await tx.insert(personalHistoryConfirmationBatchItems).values(candidates.map((item, index) => ({
+          batchId: batch.id,
+          profileId: profile,
+          provider,
+          externalId: item.externalId,
+          mediaId: item.mediaId!,
+          eventId: events[index].id,
+        })));
+        await tx.insert(personalHistoryImportDecisions).values(candidates.map(item => ({
+          profileId: profile,
+          provider,
+          externalId: item.externalId,
+          mediaId: item.mediaId,
+          decision: 'confirmed_unknown_dates' as const,
+          batchId: batch.id,
+          updatedAt: now,
+        }))).onConflictDoUpdate({
+          target: [
+            personalHistoryImportDecisions.profileId,
+            personalHistoryImportDecisions.provider,
+            personalHistoryImportDecisions.externalId,
+          ],
+          set: { decision: 'confirmed_unknown_dates', batchId: batch.id, updatedAt: now },
+        });
+        await saveImportDecision(tx, profile, provider,
+          operation === 'confirm-all' ? 'confirmed_unknown_dates' : 'reviewing');
+        return {
+          message: `${candidates.length} title${candidates.length === 1 ? '' : 's'} confirmed as previously viewed with unknown dates. Ratings and rating dates were not changed.`,
+          error: false,
+          batchId,
+        };
+      }
+
+      const targetDecision = operation === 'exclude-selected' ? 'excluded' : 'reviewing';
+      const changed = historyDecisionChanges(entries, selected, targetDecision);
+      if (changed === null) return { message: 'One or more selected titles are not in this import.', error: true };
+      if (!changed.length) {
+        return {
+          message: operation === 'exclude-selected'
+            ? 'Only titles still awaiting review can be excluded.'
+            : 'Only excluded titles can be restored to review.',
+          error: true,
+        };
+      }
+      const now = new Date();
+      for (const item of changed) {
+        await tx.insert(personalHistoryImportDecisions).values({
+          profileId: profile, provider, externalId: item.externalId, mediaId: item.mediaId,
+          decision: targetDecision, batchId: null, updatedAt: now,
+        }).onConflictDoUpdate({
+          target: [
+            personalHistoryImportDecisions.profileId,
+            personalHistoryImportDecisions.provider,
+            personalHistoryImportDecisions.externalId,
+          ],
+          set: { decision: targetDecision, batchId: null, updatedAt: now },
+        });
+      }
+      await saveImportDecision(tx, profile, provider, 'reviewing');
+      return {
+        message: operation === 'exclude-selected'
+          ? `${changed.length} title${changed.length === 1 ? '' : 's'} excluded from history confirmation.`
+          : `${changed.length} title${changed.length === 1 ? '' : 's'} restored to review.`,
+        error: false,
+      };
+    });
+    if (refresh && !result.error) revalidatePath('/', 'layout');
+    return result;
+  } catch {
+    return { message: 'The history import could not be updated. Refresh and try again.', error: true };
+  }
+}
+
+export async function undoHistoryConfirmationBatch(_: Feedback, form: FormData): Promise<Feedback> {
+  return undoHistoryBatch(form, true);
+}
+
+export async function undoHistoryCard(batchId: string) {
+  const form = new FormData();
+  form.set('batchId', batchId);
+  return undoHistoryBatch(form, false);
+}
+
+async function undoHistoryBatch(form: FormData, refresh: boolean): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const batchId = field(form, 'batchId');
+  if (!profile || !db || !UUID.test(batchId)) return { message: 'Confirmation batch unavailable.', error: true };
+
+  try {
+    const result = await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      const [batch] = await tx.select().from(personalHistoryConfirmationBatches).where(and(
+        eq(personalHistoryConfirmationBatches.id, batchId),
+        eq(personalHistoryConfirmationBatches.profileId, profile),
+        eq(personalHistoryConfirmationBatches.status, 'active'),
+      )).for('update');
+      if (!batch) return { message: 'This confirmation batch was already undone or is unavailable.', error: true };
+      const batchItems = await tx.select().from(personalHistoryConfirmationBatchItems)
+        .where(eq(personalHistoryConfirmationBatchItems.batchId, batch.id));
+      const decisionRows = await tx.select({
+        externalId: personalHistoryImportDecisions.externalId,
+        decision: personalHistoryImportDecisions.decision,
+        batchId: personalHistoryImportDecisions.batchId,
+      }).from(personalHistoryImportDecisions).where(and(
+        eq(personalHistoryImportDecisions.profileId, profile),
+        eq(personalHistoryImportDecisions.provider, batch.provider),
+        inArray(personalHistoryImportDecisions.externalId, batchItems.map(item => item.externalId)),
+      ));
+      const currentDecisions = new Map(decisionRows.map(item => [item.externalId, item]));
+      const undoItems = historyUndoItems(batchItems, currentDecisions, batch.id);
+      if (!batchItems.length || undoItems.length !== batchItems.length) {
+        throw new Error('Confirmation batch state changed');
+      }
+      const now = new Date();
+      await appendInteractionsInTransaction(tx, profile, undoItems.map(item => ({
+        mediaId: item.mediaId,
+        kind: 'interaction_reverted',
+        occurredAt: now,
+        idempotencyKey: randomUUID(),
+        source: 'history-import-undo',
+        context: { batchId: batch.id, viewingDateKnown: false },
+        revertsEventId: item.eventId,
+      })));
+      await tx.update(personalHistoryImportDecisions).set({
+        decision: 'reviewing', batchId: null, updatedAt: now,
+      }).where(and(
+        eq(personalHistoryImportDecisions.profileId, profile),
+        eq(personalHistoryImportDecisions.provider, batch.provider),
+        eq(personalHistoryImportDecisions.batchId, batch.id),
+      ));
+      await tx.update(personalHistoryConfirmationBatches).set({ status: 'reverted', revertedAt: now })
+        .where(eq(personalHistoryConfirmationBatches.id, batch.id));
+      await saveImportDecision(tx, profile, batch.provider, 'reviewing');
+      return {
+        message: `Confirmation batch undone for ${undoItems.length} title${undoItems.length === 1 ? '' : 's'}. Imported ratings remain unchanged.`,
+        error: false,
+      };
+    });
+    if (refresh && !result.error) revalidatePath('/', 'layout');
+    return result;
+  } catch {
+    return { message: 'The confirmation batch could not be undone. Refresh and try again.', error: true };
+  }
+}
+
+function viewDate(value: string) {
+  if (!value) return new Date();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value && date <= new Date() ? date : null;
+}
+
+export async function saveInteraction(_: Feedback, form: FormData): Promise<Feedback> {
+  return persistInteraction(form, true);
+}
+
+export async function saveCardFeedback(id: string, name: string, value: string, operationId: string, operationTime: string): Promise<Feedback> {
+  if ((!Object.hasOwn(signalEvents, name) && name !== 'alreadyWatched' && name !== 'rating') ||
+      !UUID.test(operationId) || !Number.isFinite(Date.parse(operationTime))) {
+    return { message: 'Choose a valid quick action.', error: true };
+  }
+  const form = new FormData();
+  form.set('mediaId', id);
+  form.set(name, value);
+  form.set('operationId', operationId);
+  form.set('operationTime', operationTime);
+  return persistInteraction(form, false);
+}
+
+async function persistInteraction(form: FormData, refresh: boolean): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  if (!profile || !db) return { message: 'Sign in to save changes.', error: true };
+  const mediaId = field(form, 'mediaId');
+  const occurredAt = viewDate(field(form, 'date'));
+  const rating = field(form, 'rating');
+  const note = field(form, 'note');
+  const viewing = field(form, 'viewing');
+  const alreadyWatched = field(form, 'alreadyWatched');
+  const feedback = refresh ? field(form, 'feedback') : 'on';
+  const operationId = field(form, 'operationId');
+  const operationTime = new Date(field(form, 'operationTime'));
+  const events: EventInput[] = [];
+  if (!UUID.test(mediaId) || !occurredAt || note.length > 2000 ||
+      (rating && !/^(?:[1-9]|10)$/.test(rating)) ||
+      (viewing && !['watched', 'rewatched', 'started', 'abandoned'].includes(viewing)) ||
+      (alreadyWatched && alreadyWatched !== 'on') ||
+      (feedback && feedback !== 'on') ||
+      (note && viewing !== 'watched' && viewing !== 'rewatched')) {
+    return { message: 'Check the title, viewing date, rating and note.', error: true };
+  }
+  const source = feedback === 'on' ? 'recommendation-feedback' : 'cinema';
+  const event = (kind: EventInput['kind'], context = {}, at = new Date()) => ({
+    mediaId, occurredAt: !refresh && Number.isFinite(operationTime.getTime()) ? operationTime : at,
+    idempotencyKey: !refresh ? operationId : randomUUID(), source, kind, context,
+  });
+  if (alreadyWatched === 'on') {
+    events.push(event('watch_date_unknown', { viewingDateKnown: false, confirmedFrom: 'recommendation-card' }));
+  }
+  if (viewing === 'watched' || viewing === 'rewatched') {
+    events.push(event(viewing === 'watched' ? 'watch_completed' : 'rewatch_completed',
+      { ...(note && { note }), ...(rating && { rating: Number(rating) }) }, occurredAt));
+  } else if (viewing) {
+    events.push(event(viewing === 'started' ? 'watch_started' : 'watch_abandoned', {}, occurredAt));
+  }
+  for (const [name, [on, off]] of Object.entries(signalEvents)) {
+    const value = field(form, name);
+    if (value === 'on' || value === 'off') events.push(event(value === 'on' ? on : off));
+  }
+  if (rating) events.push(event('rating_submitted', { rating: Number(rating) }));
+  else if (field(form, 'clearRating') === 'on') events.push(event('rating_removed'));
+  if (!events.length) return { message: 'Choose a change to save.', error: true };
+  if (!refresh && (events.length !== 1 || viewing || note)) return { message: 'Choose one quick action.', error: true };
+  try {
+    const saved = await appendInteractions(db, profile, events);
+    if (refresh) revalidatePath('/', 'layout');
+    return {
+      message: alreadyWatched === 'on' ? 'Marked as previously watched; no viewing date or rating was added.' : 'Saved to your cinema archive.',
+      ...(feedback === 'on' && saved[0] ? { undoEventId: saved[0].id } : {}),
+    };
+  } catch {
+    return { message: 'Could not save your changes. Try again.', error: true };
+  }
+}
+
+export async function undoRecommendationFeedback(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const eventId = field(form, 'eventId');
+  if (!profile || !db || !UUID.test(eventId)) return { message: 'That action is no longer available.', error: true };
+  try {
+    const [existing] = await db.select().from(interactionEvents).where(and(
+      eq(interactionEvents.id, eventId),
+      eq(interactionEvents.profileId, profile),
+      eq(interactionEvents.source, 'recommendation-feedback'),
+      effectiveEvent,
+    ));
+    if (!existing) return { message: 'That action was already undone or is unavailable.', error: true };
+    await appendInteractions(db, profile, [{
+      mediaId: existing.mediaId,
+      kind: 'interaction_reverted',
+      occurredAt: new Date(),
+      idempotencyKey: randomUUID(),
+      source: 'recommendation-feedback-undo',
+      context: { undoOf: existing.id },
+      revertsEventId: existing.id,
+    }]);
+    return { message: 'Undone.' };
+  } catch {
+    return { message: 'Could not undo that action. Refresh and try again.', error: true };
+  }
+}
+
+export async function undoCardFeedback(eventId: string) {
+  const form = new FormData();
+  form.set('eventId', eventId);
+  return undoRecommendationFeedback({ message: '' }, form);
+}
+
+export async function saveTastePreferences(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  if (!profile || !db) return { message: 'Sign in to save your taste preferences.', error: true };
+  let submitted: unknown;
+  try {
+    submitted = JSON.parse(field(form, 'preferences'));
+  } catch {
+    return { message: 'Review your selected interests and try again.', error: true };
+  }
+  if (!Array.isArray(submitted) || submitted.length > 200) {
+    return { message: 'Choose at most 200 preferences.', error: true };
+  }
+  const normalized = new Map<string, TastePreferenceInput>();
+  for (const item of submitted) {
+    if (!item || typeof item !== 'object') return { message: 'A preference entry is invalid.', error: true };
+    const preference = item as Record<string, unknown>;
+    const dimension = typeof preference.dimension === 'string' ? preference.dimension : '';
+    const value = typeof preference.value === 'string' ? preference.value.trim() : '';
+    const state = typeof preference.state === 'string' ? preference.state : '';
+    if (!preferenceDimensions.has(dimension) || !preferenceStates.has(state) ||
+        !value || value.length > 120 || /[\u0000-\u001f]/.test(value)) {
+      return { message: 'A preference entry is invalid.', error: true };
+    }
+    const key = `${dimension}:${value.toLocaleLowerCase('en-US')}`;
+    normalized.set(key, {
+      profileId: profile,
+      dimension: dimension as TastePreferenceInput['dimension'],
+      value,
+      state: state as TastePreferenceInput['state'],
+      updatedAt: new Date(),
+    });
+  }
+  try {
+    await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      await tx.update(profiles).set({ tastePreferencesReviewedAt: new Date() })
+        .where(eq(profiles.id, profile));
+      await tx.delete(tastePreferences).where(eq(tastePreferences.profileId, profile));
+      if (normalized.size) await tx.insert(tastePreferences).values([...normalized.values()]);
+    });
+    revalidatePath('/', 'layout');
+    return { message: 'Your selected interests now shape recommendations. Learned evidence was kept separate.' };
+  } catch {
+    return { message: 'Could not save your preferences. Refresh and try again.', error: true };
+  }
+}
+
+export async function editDiary(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const id = field(form, 'id');
+  if (!profile || !db || !UUID.test(id)) return { message: 'Viewing entry unavailable.', error: true };
+  const [existing] = await db.select().from(interactionEvents)
+    .where(and(eq(interactionEvents.id, id), eq(interactionEvents.profileId, profile), effectiveEvent));
+  if (!existing || !viewingKinds.some(kind => kind === existing.kind)) {
+    return { message: 'Viewing entry unavailable.', error: true };
+  }
+  const remove = field(form, 'operation') === 'delete';
+  const note = field(form, 'note');
+  const rating = field(form, 'rating');
+  const date = viewDate(field(form, 'date'));
+  if (!remove && (!date || note.length > 2000 || (rating && !/^(?:[1-9]|10)$/.test(rating)))) {
+    return { message: 'Check the date, note and rating.', error: true };
+  }
+  const base = { mediaId: existing.mediaId, source: 'diary' };
+  const events: EventInput[] = [{
+    ...base, kind: 'interaction_reverted', occurredAt: new Date(), idempotencyKey: randomUUID(), revertsEventId: id,
+  }];
+  if (!remove && date) events.push({
+    ...base, kind: existing.kind, occurredAt: date.toISOString().slice(0, 10) === existing.occurredAt.toISOString().slice(0, 10)
+      ? existing.occurredAt : date, idempotencyKey: randomUUID(),
+    context: { ...existing.context, note, rating: rating ? Number(rating) : null,
+      replacesViewingEventId: existing.context.replacesViewingEventId ?? existing.id },
+  });
+  try {
+    await appendInteractions(db, profile, events);
+    revalidatePath('/', 'layout');
+    return { message: remove ? 'Viewing entry removed.' : 'Diary entry updated.' };
+  } catch {
+    return { message: 'The diary changed. Refresh and try again.', error: true };
+  }
+}
+
+export async function changeCollection(_: Feedback, form: FormData): Promise<Feedback> {
+  const db = getDatabase();
+  const profile = await activeProfile();
+  const operation = field(form, 'operation');
+  const id = field(form, 'id');
+  const mediaId = field(form, 'mediaId');
+  const name = field(form, 'name');
+  if (!profile || !db || !['create', 'rename', 'add', 'remove', 'up', 'down', 'delete'].includes(operation) ||
+      (operation !== 'create' && !UUID.test(id)) ||
+      (['create', 'rename'].includes(operation) && (!name || name.length > 100)) ||
+      (['add', 'remove', 'up', 'down'].includes(operation) && !UUID.test(mediaId))) {
+    return { message: 'Check the collection name or title.', error: true };
+  }
+  try {
+    await db.transaction(async tx => {
+      if (operation === 'create') {
+        await tx.insert(collections).values({ profileId: profile, name });
+        return;
+      }
+      const owned = and(eq(collections.id, id), eq(collections.profileId, profile));
+      const [collection] = await tx.select().from(collections).where(owned).for('update');
+      if (!collection) throw new Error('Collection unavailable');
+      const item = and(eq(collectionItems.collectionId, id), eq(collectionItems.mediaId, mediaId));
+      switch (operation) {
+        case 'rename': await tx.update(collections).set({ name }).where(owned); break;
+        case 'delete': await tx.delete(collections).where(owned); break;
+        case 'remove': await tx.delete(collectionItems).where(item); break;
+        case 'add': {
+          const [title] = await tx.select({ id: media.id }).from(media).where(eq(media.id, mediaId));
+          if (!title) throw new Error('Title unavailable');
+          const [last] = await tx.select({ position: sql<number>`coalesce(max(${collectionItems.position}), 0)` })
+            .from(collectionItems).where(eq(collectionItems.collectionId, id));
+          await tx.insert(collectionItems).values({ collectionId: id, mediaId, position: last.position + 1 }).onConflictDoNothing();
+          break;
+        }
+        case 'up':
+        case 'down': {
+          const items = await tx.select().from(collectionItems).where(eq(collectionItems.collectionId, id))
+            .orderBy(collectionItems.position, collectionItems.mediaId);
+          const index = items.findIndex(entry => entry.mediaId === mediaId);
+          const current = items[index];
+          const neighbor = items[index + (operation === 'up' ? -1 : 1)];
+          if (current && neighbor) {
+            await tx.update(collectionItems).set({ position: neighbor.position }).where(item);
+            await tx.update(collectionItems).set({ position: current.position }).where(and(
+              eq(collectionItems.collectionId, id), eq(collectionItems.mediaId, neighbor.mediaId)));
+          }
+          break;
+        }
+      }
+    });
+    revalidatePath('/', 'layout');
+    return { message: operation === 'delete' ? 'Collection deleted.' : 'Collection saved.' };
+  } catch {
+    return { message: 'Could not update that collection.', error: true };
+  }
+}
+
+export async function saveArtworkSelection(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const mediaId = field(form, 'mediaId');
+  const assetType = field(form, 'assetType');
+  const provider = field(form, 'provider');
+  const sourceUrl = normalizeArtworkSource(field(form, 'sourceUrl'));
+  const attribution = field(form, 'attribution').slice(0, 500);
+  const expectedHost = ({ tmdb: 'image.tmdb.org', omdb: 'm.media-amazon.com', fanart: 'assets.fanart.tv' } as const)[provider as 'tmdb' | 'omdb' | 'fanart'];
+  if (!profile || !db || !UUID.test(mediaId) || !['poster', 'backdrop', 'logo'].includes(assetType)
+    || !expectedHost || !sourceUrl || new URL(sourceUrl).hostname !== expectedHost
+    || (provider === 'fanart' && !attribution)) {
+    return { message: 'Select artwork from an available, credited provider.', error: true };
+  }
+  try {
+    await db.insert(artworkSelections).values({
+      profileId: profile,
+      mediaId,
+      assetType,
+      provider,
+      sourceUrl,
+      attribution: attribution || provider.toUpperCase(),
+      updatedAt: new Date(),
+    }).onConflictDoUpdate({
+      target: [artworkSelections.profileId, artworkSelections.mediaId, artworkSelections.assetType],
+      set: { provider, sourceUrl, attribution: attribution || provider.toUpperCase(), updatedAt: new Date() },
+    });
+    revalidatePath('/', 'layout');
+    revalidatePath('/catalog/' + mediaId);
+    return { message: 'Artwork choice saved.' };
+  } catch {
+    return { message: 'Could not save that artwork choice.', error: true };
+  }
+}
+
+export async function clearArtworkSelection(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const mediaId = field(form, 'mediaId');
+  const assetType = field(form, 'assetType');
+  if (!profile || !db || !UUID.test(mediaId) || !['poster', 'backdrop', 'logo'].includes(assetType)) {
+    return { message: 'Artwork selection is unavailable.', error: true };
+  }
+  await db.delete(artworkSelections).where(and(
+    eq(artworkSelections.profileId, profile),
+    eq(artworkSelections.mediaId, mediaId),
+    eq(artworkSelections.assetType, assetType),
+  ));
+  revalidatePath('/', 'layout');
+  revalidatePath('/catalog/' + mediaId);
+  return { message: 'Automatic artwork restored.' };
+}

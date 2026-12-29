@@ -1,0 +1,90 @@
+import { SafeImage } from '@/components/cinema/safe-image';
+import Link from 'next/link';
+import { Suspense } from 'react';
+import { FiSliders } from 'react-icons/fi';
+import { PeopleRail } from '@/components/cinema/people-rail';
+import { activeProfile } from '@/lib/local-session';
+import { titlesById } from '@/lib/cinema/catalog';
+import { isPersonalAccount, tastePreferencesReviewed } from '@/lib/cinema/personal';
+import { displayPeople, personalPeople } from '@/lib/cinema/people';
+import { initialPreferenceReview } from '@/lib/cinema/preference-catalog';
+import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
+import { Shelf } from '@/components/cinema/ui';
+
+export default async function Taste() {
+  const profile = await activeProfile();
+  return <main className="cinema-page">
+    <header className="page-heading"><span className="eyebrow">Your cinematic identity</span>
+      <h1>Taste Profile</h1></header>
+    {profile ? <Suspense fallback={<div className="cinema-skeleton hero-skeleton" role="status" aria-label="Loading core interests" />}>
+      <TastePortrait profile={profile} />
+    </Suspense> : <Link className="cinema-button primary" href="/profile">Sign in</Link>}
+  </main>;
+}
+
+async function TastePortrait({ profile }: { profile: string }) {
+  const [{ history, preferences, summary, storyInterests, taste }, personal, reviewed, people] = await Promise.all([
+    tasteSnapshot(profile), isPersonalAccount(profile), tastePreferencesReviewed(profile), personalPeople(profile),
+  ]);
+  const suggested = personal && !reviewed && !preferences.length;
+  const selected = initialPreferenceReview(preferences, reviewed, personal);
+  const byId = new Map(history.map(item => [item.id, item]));
+  const representativeIds = storyInterests.slice(0, 18).map(item => item.representativeMediaId);
+  const supportingIds = storyInterests.slice(0, 6).flatMap(item => item.supportingTitleIds);
+  const titleIds = [...new Set([...representativeIds, ...supportingIds])];
+  const titles = await titlesById(titleIds);
+  const directors = displayPeople(people.directors);
+  const actors = displayPeople(people.actors);
+  const groups = [
+    { title: 'Stories you enjoy', categories: new Set(['story-theme', 'narrative-pattern']) },
+    { title: 'Worlds you return to', categories: new Set(['setting-world']) },
+    { title: 'Characters you connect to', categories: new Set(['character-archetype']) },
+  ];
+  return <>
+    <section className="taste-identity"><div><h2>{summary}</h2>
+      <p>{suggested ? 'Review your suggested interests to make this profile yours.' : 'Your choices and ratings both shape what you see.'}</p></div>
+      <Link className="cinema-button primary" href="/taste/refine"><FiSliders /> Refine your taste</Link></section>
+    <section>
+      <div className="section-head"><h2>{suggested ? 'Suggested for you to review' : 'Selected by you'}</h2></div>
+      {selected.length ? <div className="taste-interest-chips">{selected.map(item =>
+        <span className="taste-interest-chip" key={`${item.dimension}:${item.value}`}>{item.value}
+          {!suggested && (item.state === 'less' || item.state === 'excluded') && <small>{item.state === 'less' ? 'Show less' : 'Excluded'}</small>}
+      </span>)}</div> : <p>No selected interests yet.</p>}
+    </section>
+    {groups.map(group => {
+      const items = storyInterests.filter(item => group.categories.has(item.semanticCategory)).slice(0, 6);
+      return <section key={group.title}>
+        <div className="section-head"><h2>{group.title}</h2></div>
+        {items.length ? <div className="motif-tiles">{items.map(interest => {
+          const title = titles.get(interest.representativeMediaId);
+          const image = title ? title.backdropUrl ?? title.posterUrl : interest.representativeArtwork;
+          const posterFallbacks = title?.backdropUrl ? [title.fanartBackdropUrl] : [title?.omdbPosterUrl, title?.fanartPosterUrl];
+          return <Link key={interest.canonicalThemeId} className="motif-tile"
+            href={`/discover?story=${encodeURIComponent(interest.canonicalThemeId)}`}>
+            {image && <SafeImage alt="" src={image} fallbackSources={posterFallbacks}
+              fill unoptimized sizes="(max-width: 760px) 50vw, 350px" loading="lazy" />}
+            <strong>{interest.displayLabel}</strong>
+          </Link>;
+        })}</div> : <p>These story patterns are still taking shape.</p>}
+      </section>;
+    })}
+    <PeopleRail title={directors.label} role="director" people={directors.items} />
+    <PeopleRail title={actors.label} role="actor" people={actors.items} />
+    <Shelf title="Movies and TV series behind your stories" items={[...titles.values()].slice(0, 12).map(title => ({
+      title, state: byId.get(title.id)?.state, showFeedback: false,
+    }))} />
+    <details className="cinema-panel"><summary>Genres, formats, and rating evidence</summary>
+      <div className="taste-evidence-terms">{taste.positiveInterests
+        .filter(item => ['genre', 'mediaType', 'language', 'era'].includes(item.dimension))
+        .slice(0, 16).map(item => <span key={`${item.dimension}:${item.value}`}>{item.value}</span>)}</div>
+    </details>
+    <details className="cinema-panel"><summary>How Reprise understands your taste</summary>
+      <p>Ratings, likes and favorites inform the profile. Related episodes and franchise entries receive less weight together so they don’t crowd out unrelated work.</p>
+      <p>Story interests combine normalized catalog keywords and plot language with personal ratings. Model: {taste.version}.</p>
+      <ul>{storyInterests.map(interest => <li key={interest.canonicalThemeId}>
+        {interest.displayLabel} — independent support {interest.independentSupport}; confidence {interest.evidenceConfidence.toFixed(2)}
+      </li>)}</ul>
+      <Link className="cinema-text-link" href="/statistics">Explore your rating statistics</Link>
+    </details>
+  </>;
+}

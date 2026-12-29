@@ -1,0 +1,374 @@
+import 'server-only';
+import { sql, type SQL } from 'drizzle-orm';
+import { getDatabase } from '@/lib/db/connection';
+import { EMBEDDING_REVISION } from '@/lib/recommender-model';
+import { revisionCache, tasteSnapshot } from './profile-snapshot';
+import {
+  classifyCinematicFeatures,
+  scoreTasteCandidate,
+  type ExplicitTastePreference,
+  type TasteCandidate,
+} from './taste-model';
+import { rerankDiverseCandidates } from './recommendation-ranking';
+import { shortReason } from '@/lib/recommend/explain';
+
+export async function personalMatches(profile?: string) {
+  return profile ? cachedMatches(profile, `discovery-v2:${EMBEDDING_REVISION}`) : [];
+}
+
+const cachedMatches = revisionCache(loadMatches);
+
+async function loadMatches(profile: string) {
+  const db = getDatabase();
+  if (!db || !profile) return [];
+
+  const [semanticResult, snapshot] = await Promise.all([
+    db.execute<RecommendationRow>(sql`
+      WITH normalized_media AS (
+        SELECT m.id, m.title, m.overview, m.release_year, m.kind, m.source_type, m.language,
+          m.genres, m.themes, m.moods, m.directors, m.actors, e.embedding,
+          CASE
+            WHEN m.kind = 'series' THEN 'series:' || m.id::text
+            WHEN m.kind = 'season' THEN 'series:' || coalesce(m.parent_id::text, m.id::text)
+            WHEN m.kind = 'episode' THEN 'series:' || coalesce(
+              CASE WHEN parent.kind = 'season' THEN parent.parent_id::text ELSE parent.id::text END, m.id::text)
+            WHEN metadata.payload->'collection'->>'id' IS NOT NULL
+              THEN 'collection:' || (metadata.payload->'collection'->>'id')
+            ELSE 'title:' || m.id::text
+          END AS group_key,
+          CASE
+            WHEN m.kind = 'series' THEN m.id::text
+            WHEN m.kind = 'season' THEN m.parent_id::text
+            WHEN m.kind = 'episode' THEN coalesce(
+              CASE WHEN parent.kind = 'season' THEN parent.parent_id::text ELSE parent.id::text END, NULL)
+            ELSE NULL
+          END AS parent_series_id,
+          metadata.payload->'collection'->>'id' AS collection_id
+        FROM media m
+        LEFT JOIN media parent ON parent.id = m.parent_id
+        LEFT JOIN media_provider_metadata metadata
+          ON metadata.media_id = m.id AND metadata.provider = 'tmdb'
+        JOIN media_embeddings e ON e.media_id = m.id
+          AND e.model_revision = ${EMBEDDING_REVISION}
+          AND e.source_text = left(concat_ws(E'\\n', m.title, nullif(m.overview, '')), 4000)
+      ), positive_base AS (
+        SELECT normalized.*, normalized.title AS seed_title,
+          s.rating, s.favorite, s.liked, s.would_recommend,
+          CASE WHEN s.favorite THEN 1.0 WHEN s.liked THEN 0.9 WHEN s.would_recommend THEN 0.85
+            WHEN s.rating >= 9 THEN 1.0 WHEN s.rating = 8 THEN 0.85 WHEN s.rating = 7 THEN 0.65
+            ELSE 0.5 END AS base_weight
+        FROM normalized_media normalized
+        JOIN interaction_state s ON s.media_id = normalized.id AND s.profile_id = ${profile}
+        WHERE (s.favorite OR s.liked OR s.would_recommend OR s.rating >= 7)
+          AND NOT s.hidden AND NOT s.not_interested
+      ), positive_seeds AS MATERIALIZED (
+        SELECT positive_base.*,
+          base_weight / sqrt(count(*) OVER (PARTITION BY group_key)::float) AS weight
+        FROM positive_base
+        ORDER BY base_weight DESC, rating DESC NULLS LAST, id
+        LIMIT 96
+      ), negative_base AS (
+        SELECT normalized.*, s.rating, s.not_interested,
+          CASE WHEN s.not_interested THEN 1.0 ELSE (5.0 - s.rating) / 4.0 END AS base_weight
+        FROM normalized_media normalized
+        JOIN interaction_state s ON s.media_id = normalized.id AND s.profile_id = ${profile}
+        WHERE (s.not_interested OR s.rating <= 4) AND NOT s.hidden
+      ), negative_seeds AS MATERIALIZED (
+        SELECT negative_base.*,
+          base_weight / sqrt(count(*) OVER (PARTITION BY group_key)::float) AS weight
+        FROM negative_base
+        ORDER BY not_interested DESC, rating ASC NULLS LAST, id
+        LIMIT 72
+      ), candidates AS (
+        SELECT normalized.*
+        FROM normalized_media normalized
+        WHERE normalized.kind IN ('movie', 'series')
+          AND btrim(normalized.title) <> '' AND upper(btrim(normalized.title)) <> 'NULL'
+          AND NOT EXISTS (
+            SELECT 1 FROM interaction_state s
+            WHERE s.profile_id = ${profile} AND s.media_id = normalized.id
+              AND (s.rating IS NOT NULL OR s.watch_count > 0 OR s.favorite OR s.liked
+                OR s.watchlisted OR s.would_recommend OR s.wants_to_rewatch OR s.hidden OR s.not_interested)
+          )
+      ), positive_scores AS MATERIALIZED (
+        SELECT c.id,
+          p.seed_title, p.id AS seed_id, p.rating AS seed_rating, p.favorite AS seed_favorite,
+          p.group_key, p.weight,
+          greatest(0.0, least(1.0, 1 - (c.embedding <=> p.embedding))) AS similarity
+        FROM candidates c CROSS JOIN positive_seeds p
+      ), positive_ranked AS (
+        SELECT id,
+          0.68 * max(similarity * weight) +
+            0.32 * sum(similarity * weight) / nullif(sum(weight), 0) AS positive_score,
+          (array_agg(seed_title ORDER BY similarity * weight DESC, seed_title))[1] AS seed_title,
+          (array_agg(seed_id ORDER BY similarity * weight DESC, seed_title))[1] AS seed_id,
+          (array_agg(seed_rating ORDER BY similarity * weight DESC, seed_title))[1] AS seed_rating,
+          (array_agg(seed_favorite ORDER BY similarity * weight DESC, seed_title))[1] AS seed_favorite,
+          count(DISTINCT group_key) FILTER (WHERE similarity >= 0.35)::int AS support
+        FROM positive_scores
+        GROUP BY id
+      ), negative_scores AS MATERIALIZED (
+        SELECT c.id, n.group_key, n.weight,
+          greatest(0.0, least(1.0, 1 - (c.embedding <=> n.embedding))) AS similarity
+        FROM candidates c CROSS JOIN negative_seeds n
+      ), negative_ranked AS MATERIALIZED (
+        SELECT id, sum(similarity * weight) / nullif(sum(weight), 0) AS negative_score
+        FROM negative_scores GROUP BY id
+      )
+      SELECT positive.id, candidate.title, positive.seed_title, positive.seed_id,
+        positive.seed_rating, positive.seed_favorite,
+        greatest(0.0, least(1.0, positive.positive_score - coalesce(negative.negative_score, 0) * 0.25)) AS semantic_score,
+        positive.support, candidate.genres, candidate.themes, candidate.moods, candidate.overview,
+        candidate.release_year, candidate.kind, candidate.source_type, candidate.language,
+        candidate.collection_id, candidate.parent_series_id, candidate.directors, candidate.actors
+      FROM positive_ranked positive
+      JOIN candidates candidate ON candidate.id = positive.id
+      LEFT JOIN negative_ranked negative ON negative.id = positive.id
+      ORDER BY semantic_score DESC, positive.support DESC, positive.id
+      LIMIT 120
+    `),
+    tasteSnapshot(profile),
+  ]);
+  const preferences: ExplicitTastePreference[] = snapshot.preferences.map(item => ({
+    dimension: item.dimension, value: item.value, state: item.state,
+  }));
+  const { taste } = snapshot;
+  const learnedGenres = taste.features.filter(item => item.dimension === 'genre' && item.positiveStrength >= 0.2)
+    .slice(0, 12).map(item => item.value);
+  const learnedThemes = taste.features.filter(item => item.dimension === 'theme' && item.positiveStrength >= 0.25)
+    .slice(0, 24).map(item => item.value);
+  const learnedCreators = taste.features.filter(item => item.dimension === 'creator' && item.positiveStrength >= 0.3)
+    .slice(0, 18).map(item => item.value);
+  const interests = [
+    ...preferences,
+    ...taste.features.filter(item => item.positiveStrength >= 0.25)
+      .filter(item => item.dimension !== 'creator'),
+  ];
+  const structuredConditions = buildStructuredConditions(learnedGenres, learnedThemes, learnedCreators, interests);
+  const structuredResult = structuredConditions.length
+    ? await db.execute<RecommendationRow>(sql`
+      SELECT m.id, m.title, NULL::text AS seed_title, NULL::uuid AS seed_id,
+        NULL::real AS seed_rating, false AS seed_favorite, NULL::float AS semantic_score,
+        0::int AS support, m.genres, m.themes, m.moods, m.overview, m.release_year, m.kind,
+        m.source_type, m.language, m.directors, m.actors, metadata.payload->'collection'->>'id' AS collection_id,
+        CASE
+          WHEN m.kind = 'series' THEN m.id::text
+          WHEN m.kind = 'season' THEN m.parent_id::text
+          WHEN m.kind = 'episode' THEN (
+            SELECT CASE WHEN parent.kind = 'season' THEN parent.parent_id::text ELSE parent.id::text END
+            FROM media parent WHERE parent.id = m.parent_id
+          )
+          ELSE NULL
+        END AS parent_series_id
+      FROM media m
+      LEFT JOIN media_provider_metadata metadata
+        ON metadata.media_id = m.id AND metadata.provider = 'tmdb'
+      WHERE m.kind IN ('movie', 'series')
+        AND btrim(m.title) <> '' AND upper(btrim(m.title)) <> 'NULL'
+        AND (${sql.join(structuredConditions, sql` OR `)})
+        AND NOT EXISTS (
+          SELECT 1 FROM interaction_state s
+          WHERE s.profile_id = ${profile} AND s.media_id = m.id
+            AND (s.rating IS NOT NULL OR s.watch_count > 0 OR s.favorite OR s.liked
+              OR s.watchlisted OR s.would_recommend OR s.wants_to_rewatch OR s.hidden OR s.not_interested)
+        )
+      ORDER BY m.community_rating DESC NULLS LAST, m.community_votes DESC NULLS LAST, m.id
+      LIMIT 80
+    `)
+    : { rows: [] as RecommendationRow[] };
+
+  const byId = new Map<string, { row: RecommendationRow; sources: Set<string> }>();
+  for (const row of semanticResult.rows) byId.set(row.id, { row, sources: new Set(['semantic']) });
+  for (const row of structuredResult.rows) {
+    const existing = byId.get(row.id);
+    if (existing) existing.sources.add('structured');
+    else byId.set(row.id, { row, sources: new Set(['structured']) });
+  }
+  const scored = [...byId.values()].flatMap(({ row, sources }) => {
+    const candidate: TasteCandidate = {
+      mediaId: row.id,
+      title: row.title,
+      genres: row.genres,
+      themes: row.themes,
+      moods: row.moods,
+      directors: row.directors,
+      actors: row.actors,
+      language: row.language,
+      kind: mediaKind(row.kind),
+      sourceType: row.source_type,
+      overview: row.overview,
+      releaseYear: row.release_year,
+    };
+    const tasteScore = scoreTasteCandidate(taste, candidate, preferences);
+    if (tasteScore.excluded) return [];
+    const semanticScore = Number(row.semantic_score ?? 0);
+    const structuredScore = Math.max(0, Math.min(1, 0.5 + tasteScore.score * 0.12));
+    const score = 0.65 * structuredScore + 0.35 * semanticScore;
+    const explanation = tasteScore.reasons[0] ??
+      (row.seed_title ? `Similar story and themes to ${row.seed_title}` : 'Matches your taste profile');
+    const short_reason = shortReason({
+      dominantFeature: tasteScore.matchingInterests[0],
+      seedTitle: row.seed_title,
+      seedRating: row.seed_rating === null ? null : Number(row.seed_rating),
+      seedFavorite: Boolean(row.seed_favorite),
+      candidateKind: row.kind,
+      candidateLanguage: row.language,
+      candidateGenres: row.genres ?? [],
+      candidateDirectors: row.directors ?? [],
+      candidateActors: row.actors ?? [],
+      candidateSourceType: row.source_type,
+      positiveFeatures: taste.features.filter(feature => feature.positiveStrength > 0.15)
+        .map(feature => `${feature.dimension}:${feature.value}`),
+    });
+    return [{
+      id: row.id,
+      title: row.title,
+      seed_title: row.seed_title ?? '',
+      seed_id: row.seed_id ?? '',
+      seed_rating: row.seed_rating === null ? null : Number(row.seed_rating),
+      seed_favorite: Boolean(row.seed_favorite),
+      score,
+      support: Number(row.support ?? 0),
+      genres: row.genres ?? [],
+      themes: row.themes ?? [],
+      moods: row.moods ?? [],
+      overview: row.overview,
+      release_year: row.release_year,
+      kind: row.kind,
+      source_type: row.source_type,
+      language: row.language,
+      collection_id: row.collection_id,
+      parent_series_id: row.parent_series_id,
+      retrieval_sources: [...sources],
+      source_scores: { semantic: semanticScore, structured: structuredScore },
+      matching_interest_ids: tasteScore.matchingInterests,
+      explanation,
+      short_reason,
+      features: classifyCinematicFeatures(candidate)
+        .map(item => `${item.dimension}:${item.value.toLocaleLowerCase('en-US')}`),
+    }];
+  });
+  const ranked = rerankDiverseCandidates(scored.map(item => ({
+    id: item.id,
+    score: Math.max(0, Math.min(1, item.score)),
+    groupId: item.collection_id ? `collection:${item.collection_id}` :
+      item.parent_series_id ? `series:${item.parent_series_id}` : null,
+    features: item.features,
+    sources: item.retrieval_sources,
+  })), { limit: 24, maxPerGroup: 2, diversity: 0.16 });
+  const resultById = new Map(scored.map(item => [item.id, item]));
+  return ranked.flatMap(item => {
+    const result = resultById.get(item.id);
+    return result ? [{ ...result, score: item.score, rerank_score: item.rerankScore, redundancy: item.redundancy }] : [];
+  });
+}
+
+type RecommendationRow = {
+  id: string;
+  title: string;
+  seed_title: string | null;
+  seed_id: string | null;
+  seed_rating: number | null;
+  seed_favorite: boolean | null;
+  semantic_score: number | null;
+  support: number | null;
+  genres: string[] | null;
+  themes: string[] | null;
+  moods: string[] | null;
+  directors: string[] | null;
+  actors: string[] | null;
+  overview: string | null;
+  release_year: number | null;
+  kind: string;
+  source_type: string | null;
+  language: string | null;
+  collection_id: string | null;
+  parent_series_id: string | null;
+};
+
+function mediaKind(value: string): TasteCandidate['kind'] {
+  return value === 'movie' || value === 'series' || value === 'season' || value === 'episode' ? value : undefined;
+}
+
+function buildStructuredConditions(
+  learnedGenres: string[],
+  learnedThemes: string[],
+  learnedCreators: string[],
+  interests: Array<{ dimension: string; value: string; state?: string }>,
+): SQL[] {
+  const predicates: SQL[] = [];
+  const values = (dimension: string) => interests.filter(item => item.dimension === dimension &&
+    (item.state === undefined || item.state === 'strong' || item.state === 'interested')).map(item => item.value);
+  const lower = (items: string[]) => items.map(item => item.toLocaleLowerCase('en-US'));
+  const genres = [...new Set([...values('genre'), ...learnedGenres])].slice(0, 12);
+  const themes = [...new Set([...values('theme'), ...learnedThemes])].slice(0, 24);
+  const creators = [...new Set([...values('creator'), ...learnedCreators])].slice(0, 18);
+  if (genres.length) predicates.push(sql`EXISTS (
+    SELECT 1 FROM unnest(coalesce(m.genres, ARRAY[]::text[])) AS feature(value)
+    WHERE lower(feature.value) IN (${sql.join(lower(genres).map(value => sql`${value}`), sql`, `)})
+  )`);
+  if (themes.length) predicates.push(sql`EXISTS (
+    SELECT 1 FROM unnest(coalesce(m.themes, ARRAY[]::text[]) || coalesce(m.moods, ARRAY[]::text[])) AS feature(value)
+    WHERE lower(feature.value) IN (${sql.join(lower(themes).map(value => sql`${value}`), sql`, `)})
+  )`);
+  if (creators.length) predicates.push(sql`EXISTS (
+    SELECT 1 FROM unnest(coalesce(m.directors, ARRAY[]::text[]) || coalesce(m.actors, ARRAY[]::text[])) AS feature(value)
+    WHERE lower(feature.value) IN (${sql.join(lower(creators).map(value => sql`${value}`), sql`, `)})
+  )`);
+
+  const termsBySubgenre: Record<string, string[]> = {
+    anime: ['anime', 'manga', 'japanese animation'],
+    'action anime': ['anime', 'manga'],
+    'fantasy anime': ['anime', 'manga'],
+    superhero: ['superhero', 'super hero', 'comic book', 'marvel', 'dc comics', 'avengers', 'batman', 'spider-man'],
+    'historical fiction': ['historical fiction', 'period drama', 'historical drama', 'medieval', 'ancient rome', 'ancient greece', 'samurai'],
+    'epic fantasy': ['epic fantasy', 'high fantasy', 'mythology', 'wizard', 'dragon', 'kingdom'],
+    'war stories': ['warfare', 'military drama', 'battlefield', 'military conflict'],
+  };
+  const subgenres = values('subgenre').slice(0, 12);
+  const searchTerms = [...new Set(subgenres.flatMap(item =>
+    termsBySubgenre[item.toLocaleLowerCase('en-US')] ?? [item.toLocaleLowerCase('en-US')]))];
+  if (searchTerms.length) {
+    const text = sql`lower(concat_ws(' ', m.title, m.overview,
+      array_to_string(coalesce(m.themes, ARRAY[]::text[]) || coalesce(m.moods, ARRAY[]::text[]), ' ')))`;
+    predicates.push(sql`(${sql.join(searchTerms.map(term => sql`${text} LIKE ${`%${term}%`}`), sql` OR `)})`);
+  }
+  const combinations = values('combination')
+    .map(item => item.split(/\s+\+\s+/).map(part => part.toLocaleLowerCase('en-US')))
+    .filter(parts => parts.length === 2).slice(0, 20);
+  if (combinations.length) predicates.push(sql`(${sql.join(combinations.map(parts => sql`(
+    SELECT count(DISTINCT lower(feature.value)) FROM unnest(coalesce(m.genres, ARRAY[]::text[])) AS feature(value)
+    WHERE lower(feature.value) IN (${sql.join(parts.map(part => sql`${part}`), sql`, `)})
+  ) = 2`), sql` OR `)})`);
+  const types = values('mediaType').map(value => value.toLocaleLowerCase('en-US'));
+  if (types.includes('movie')) predicates.push(sql`m.kind = 'movie'`);
+  if (types.includes('tv series') || types.includes('series')) predicates.push(sql`m.kind = 'series'`);
+  const languages = values('language').slice(0, 8);
+  if (languages.length) predicates.push(sql`lower(m.language) IN (${sql.join(lower(languages).map(value => sql`${value}`), sql`, `)})`);
+  const eras = values('era').flatMap(value => {
+    const match = /^((?:18|19|20)\d0)s$/i.exec(value);
+    return match ? [Number(match[1])] : [];
+  });
+  if (eras.length) predicates.push(sql`(${sql.join(eras.map(year => sql`m.release_year BETWEEN ${year} AND ${year + 9}`), sql` OR `)})`);
+  return predicates;
+}
+
+export async function embedQuery(text: string) {
+  const { RECOMMENDER_URL, RECOMMENDER_API_TOKEN } = process.env;
+  if (!RECOMMENDER_URL || !RECOMMENDER_API_TOKEN) return null;
+  try {
+    const response = await fetch(new URL('/v1/embeddings', RECOMMENDER_URL), {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000), cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${RECOMMENDER_API_TOKEN}` },
+      body: JSON.stringify({ texts: [text] }),
+    });
+    if (!response.ok) return null;
+    const { modelRevision, vectors } = await response.json();
+    const vector: unknown = vectors?.[0];
+    if (modelRevision === EMBEDDING_REVISION && Array.isArray(vector) && vector.length === 384 &&
+      vector.every(value => typeof value === 'number' && Number.isFinite(value))) return vector as number[];
+  } catch {
+    // The catalog remains searchable while the optional encoder is unavailable.
+  }
+  return null;
+}

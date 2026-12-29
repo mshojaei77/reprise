@@ -1,0 +1,1 @@
+ALTER TABLE "profiles" ADD COLUMN "taste_preferences_reviewed_at" timestamp with time zone;

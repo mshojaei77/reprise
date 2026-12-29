@@ -1,7 +1,8 @@
 'use client';
 
+import { SafeImage } from '@/components/cinema/safe-image';
 import { motion } from 'framer-motion';
-import { FiPlay, FiPlus, FiStar } from 'react-icons/fi';
+import { FiStar } from 'react-icons/fi';
 
 interface DetailHeroProps {
   title: string;
@@ -36,9 +37,12 @@ export default function DetailHero({
             animate={{ opacity: 1, y: 0 }}
             className="hidden md:block w-64 h-96 relative rounded-2xl overflow-hidden flex-shrink-0 shadow-2xl"
           >
-            <img
+            <SafeImage
               src={poster_path}
               alt={title}
+              fill
+              unoptimized
+              sizes="(max-width: 780px) 50vw, 256px"
               className="object-cover w-full h-full"
             />
             <div className="absolute inset-0 ring-1 ring-inset ring-white/10" />
@@ -82,26 +86,6 @@ export default function DetailHero({
             {overview}
           </p>
 
-          <div className="flex gap-4 pt-4">
-            <motion.button
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.95 }}
-              className="px-8 py-3 rounded-full bg-emerald-500 hover:bg-emerald-600 
-                text-white font-medium flex items-center gap-2 shadow-lg 
-                shadow-emerald-500/20 transition-colors"
-            >
-              <FiPlay /> Watch Now
-            </motion.button>
-            <motion.button
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.95 }}
-              className="px-8 py-3 rounded-full bg-white/5 border border-white/10 
-                hover:bg-white/10 font-medium flex items-center gap-2 
-                transition-colors"
-            >
-              <FiPlus /> Add to List
-            </motion.button>
-          </div>
         </motion.div>
       </div>
     </div>

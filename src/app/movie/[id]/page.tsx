@@ -1,7 +1,8 @@
 'use client';
 
 import { use, useEffect, useState } from 'react';
-import { getMovieDetails } from '@/app/tmdb_api_handler';
+import { SafeImage } from '@/components/cinema/safe-image';
+import { getMovieDetails } from '@/lib/client/tmdb';
 import DetailHero from '@/components/DetailHero';
 import type { MovieDetails, ProductionCountry } from '@/types/tmdb';
 import { 
@@ -35,7 +36,7 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
   const router = useRouter();
 
   const handleSearch = (query: string) => {
-    router.push(`/?searchQuery=${encodeURIComponent(query)}`);
+    router.push(`/provider?searchQuery=${encodeURIComponent(query)}`);
   };
 
   // Unwrap params using React.use()
@@ -61,18 +62,19 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
   if (isLoading) return null; // Next.js will show the loading.tsx
   if (!movie) return <div>Movie not found</div>;
 
-  const backdropUrl = movie.backdrop_path 
-    ? `https://image.tmdb.org/t/p/original${movie.backdrop_path}`
-    : null;
+  const backdropUrl = movie.backdrop_url ?? null;
 
   return (
     <main className="min-h-screen relative">
       {/* Full-page backdrop */}
       {backdropUrl && (
         <div className="fixed inset-0 z-0">
-          <img
+          <SafeImage
             src={backdropUrl}
             alt=""
+            fill
+            unoptimized
+            sizes="100vw"
             className="w-full h-full object-cover"
           />
           <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/60 to-black/95" />
@@ -85,12 +87,12 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
         <div className="backdrop-blur-sm bg-black/30 border-b border-white/10">
           <DetailHero
             title={movie.title}
-            poster_path={movie.poster_path ? `https://image.tmdb.org/t/p/original${movie.poster_path}` : null}
+            poster_path={movie.poster_url ?? null}
             vote_average={movie.vote_average}
             release_date={movie.release_date}
             overview={movie.overview}
             genres={movie.genres}
-            onGenreClick={(genreId) => router.push(`/?genre=${genreId}`)}
+            onGenreClick={(genreId) => router.push(`/provider?genre=${genreId}`)}
             className="bg-transparent p-6 md:p-8"
           />
         </div>
@@ -146,10 +148,13 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
                       className="text-center hover:opacity-80 transition-opacity w-[120px]"
                     >
                       <div className="w-[120px] h-[180px] relative rounded-lg overflow-hidden mb-2">
-                        {actor.profile_path ? (
-                          <img
-                            src={`https://image.tmdb.org/t/p/w500${actor.profile_path}`}
+                        {actor.profile_url ? (
+                          <SafeImage
+                            src={actor.profile_url}
                             alt={actor.name}
+                            fill
+                            unoptimized
+                            sizes="120px"
                             className="object-cover absolute inset-0 w-full h-full"
                           />
                         ) : (
@@ -175,7 +180,7 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
                   {movie.credits.crew
                     .filter((person) =>
                       ['Director', 'Producer', 'Executive Producer', 'Screenplay', 'Writer', 'Director of Photography', 'Original Music Composer']
-                      .includes(person.job ?? '') && person.profile_path
+                      .includes(person.job ?? '') && person.profile_url
                     )
                     .slice(0, 8)
                     .map((crewMember) => (
@@ -185,9 +190,12 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
                         className="text-center hover:opacity-80 transition-opacity w-[120px]"
                       >
                         <div className="w-[120px] h-[180px] relative rounded-lg overflow-hidden mb-2">
-                          <img
-                            src={`https://image.tmdb.org/t/p/w500${crewMember.profile_path}`}
+                          <SafeImage
+                            src={crewMember.profile_url ?? ''}
                             alt={crewMember.name}
+                            fill
+                            unoptimized
+                            sizes="120px"
                             className="object-cover absolute inset-0 w-full h-full"
                           />
                         </div>
@@ -236,10 +244,13 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
                       className="text-center group"
                     >
                       <div className="w-full aspect-[2/3] relative rounded-lg overflow-hidden mb-2">
-                        {similar.poster_path ? (
-                          <img
-                            src={`https://image.tmdb.org/t/p/w500${similar.poster_path}`}
+                        {similar.poster_url ? (
+                          <SafeImage
+                            src={similar.poster_url}
                             alt={similar.title}
+                            fill
+                            unoptimized
+                            sizes="(max-width: 780px) 25vw, 120px"
                             className="object-cover absolute inset-0 w-full h-full"
                           />
                         ) : (
@@ -247,21 +258,11 @@ export default function MoviePage({ params }: { params: Promise<{ id: string }> 
                         )}
                         {/* Updated Similarity Details Overlay */}
                         <div className="absolute inset-0 bg-black/80 opacity-0 group-hover:opacity-100 transition-opacity p-2 text-xs flex flex-col justify-center items-center text-center gap-1">
-                          {(similar.similarity_details?.people_matches ?? 0) > 0 && (
-                            <div className="text-blue-400">
-                              {similar.similarity_details?.people_matches ?? 0} Shared Cast/Crew
-                            </div>
-                          )}
-                          {(similar.similarity_details?.genre_matches ?? 0) > 0 && (
-                            <div className="text-purple-400">
-                              {similar.similarity_details?.genre_matches ?? 0} Similar Genres
-                            </div>
-                          )}
-                          {similar.similarity_details?.all_genres_match && (
-                            <div className="text-emerald-400">All Genres Match!</div>
-                          )}
+                          {similar.similarity_reasons.slice(0, 3).map((reason) => (
+                            <div key={reason} className="text-emerald-300">{reason}</div>
+                          ))}
                           <div className="mt-2 font-semibold">
-                            Score: {Math.round(similar.similarity_score ?? 0)}
+                            Similarity index: {Math.round(similar.similarity_score * 100)}/100
                           </div>
                         </div>
                       </div>

@@ -1,0 +1,50 @@
+import Link from 'next/link';
+import { Suspense } from 'react';
+import { Shelf } from '@/components/cinema/ui';
+import { activeProfile } from '@/lib/local-session';
+import { titlesById } from '@/lib/cinema/catalog';
+import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
+import { getRewatches } from '@/lib/cinema/rewatches';
+import { revisitCandidates } from '@/lib/cinema/revisit';
+import { isAutomaticRevisitEligible } from '@/lib/cinema/revisit-policy';
+
+export default async function Rewatches() {
+  const profile = await activeProfile();
+  return <main className="cinema-page">
+    <header className="page-heading"><h1>Worth revisiting</h1><p>Make time for a favorite again.</p></header>
+    {profile ? <><div className="cinema-row"><Link className="cinema-button primary" href="/quick-add?mode=history">Review imported history</Link></div>
+      <Suspense fallback={<div className="cinema-skeleton hero-skeleton" role="status" aria-label="Loading revisit picks" />}>
+        <RevisitShelves profile={profile} />
+      </Suspense></> : <Link className="cinema-button primary" href="/profile">Sign in</Link>}
+  </main>;
+}
+
+async function RevisitShelves({ profile }: { profile: string }) {
+  const [{ history }, picks, dated] = await Promise.all([tasteSnapshot(profile), revisitCandidates(profile), getRewatches(profile)]);
+  const eligible = history.filter(item => !item.state.hidden && !item.state.notInterested);
+  const queue = eligible.filter(item => item.state.wantsToRewatch).slice(0, 8);
+  const queueIds = new Set(queue.map(item => item.id));
+  const states = new Map(eligible.map(item => [item.id, item.state]));
+  const ranked = dated.recommendations.filter(item => {
+    const state = states.get(item.mediaId);
+    return Boolean(state?.lastWatchedAt && !queueIds.has(item.mediaId) &&
+      isAutomaticRevisitEligible(state, false));
+  });
+  const rankedIds = new Set(ranked.map(item => item.mediaId));
+  const rated = picks.filter(item => !queueIds.has(item.id) && !rankedIds.has(item.id));
+  const shown = new Set([...queueIds, ...rankedIds, ...rated.map(item => item.id)]);
+  const confirmed = eligible.filter(item => item.state.watchCount > 0 && !shown.has(item.id)).slice(0, 8);
+  const titles = await titlesById([...queue, ...rated, ...confirmed].map(item => item.id).concat(ranked.map(item => item.mediaId)));
+  const cards = (ids: string[]) => ids.flatMap(id => {
+    const title = titles.get(id);
+    return title ? [{ title, state: states.get(id), context: 'rewatch' as const }] : [];
+  });
+  return <>
+    {queue.length > 0 && <Shelf title="Your revisit queue" items={cards(queue.map(item => item.id))} />}
+    {ranked.length > 0 && <Shelf title="Ready for another viewing" items={cards(ranked.map(item => item.mediaId))} />}
+    <Shelf title="From your highest ratings" caption="Revisit ideas based on ratings. Confirm a previous viewing if you remember watching it."
+      items={cards(rated.map(item => item.id))} empty={shown.size ? undefined : 'Rate a title or add one to your revisit queue to get started.'} />
+    {confirmed.length > 0 && <Shelf title="Previously watched" items={cards(confirmed.map(item => item.id))} />}
+    <Link className="cinema-text-link" href="/diary">Open diary</Link>
+  </>;
+}

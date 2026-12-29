@@ -1,0 +1,820 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { connect } from './database.mjs';
+import { normalizeArtworkSource, artworkContentType } from '../src/lib/media/artwork-source.ts';
+import { omdbPosterUrl } from '../src/lib/media/images.ts';
+import { getTvmazeEpisodes, lookupTvmazeShowByImdb } from '../src/lib/services/tvmaze.ts';
+import { requestTraktRelated } from '../src/lib/providers/trakt-api.ts';
+import { safeFetch } from '../src/lib/services/safe-fetch.ts';
+
+const root = process.env.REPRISE_ASSET_DIR || path.resolve('data/assets');
+const statePath = path.join(root, '.artwork-cache-state.json');
+const maxFileBytes = Number(process.env.REPRISE_ARTWORK_MAX_BYTES) || 10 * 1024 * 1024;
+const maxCacheBytes = Number(process.env.REPRISE_ARTWORK_CACHE_MAX_BYTES) || 2 * 1024 * 1024 * 1024;
+const maxCacheFiles = Number(process.env.REPRISE_ARTWORK_CACHE_MAX_FILES) || 50000;
+const omdbDailyLimit = Math.min(900, Math.max(1, Number(process.env.REPRISE_OMDB_DAILY_LIMIT) || 700));
+const omdbConcurrency = Math.min(4, Math.max(1, Number(process.env.REPRISE_OMDB_CONCURRENCY) || 3));
+const artworkConcurrency = Math.min(4, Math.max(1, Number(process.env.REPRISE_ARTWORK_CONCURRENCY) || 3));
+let stateWriteChain = Promise.resolve();
+
+function artworkCacheKey(source) {
+  const normalized = normalizeArtworkSource(source);
+  if (!normalized) throw new Error('Unsupported artwork source.');
+  return createHash('sha256').update(normalized).digest('hex');
+}
+
+function parseArgs(args) {
+  const options = { limit: 50, watch: false, sourceUrl: null, fixtureDir: null, priorityMediaIds: [] };
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--watch') options.watch = true;
+    else if (arg === '--limit') options.limit = Number(args[++i]);
+    else if (arg === '--source-url') options.sourceUrl = args[++i];
+    else if (arg === '--fixture-dir') options.fixtureDir = args[++i];
+    else if (arg === '--priority-media-id') options.priorityMediaIds.push(args[++i]);
+    else throw new Error(`Unknown option: ${arg}`);
+  }
+  if (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > 500) throw new Error('--limit must be from 1 through 500.');
+  if (options.priorityMediaIds.some(id => !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id ?? ''))) {
+    throw new Error('--priority-media-id must be a media UUID.');
+  }
+  if (options.fixtureDir && !options.sourceUrl) throw new Error('--fixture-dir requires --source-url.');
+  if (options.sourceUrl && !normalizeArtworkSource(options.sourceUrl)) throw new Error('Unsupported --source-url.');
+  return options;
+}
+
+async function loadState() {
+  try {
+    const state = JSON.parse(await readFile(statePath, 'utf8'));
+    state.jobs ??= {};
+    state.assets ??= {};
+    state.providers ??= {};
+    state.omdb ??= { day: '', requests: 0, checked: {}, failures: {} };
+    return state;
+  }
+  catch (error) {
+    if (error.code === 'ENOENT') return { version: 1, jobs: {}, assets: {}, providers: {}, omdb: { day: '', requests: 0, checked: {}, failures: {} } };
+    throw new Error(`Artwork state cannot be read (${error.name}).`);
+  }
+}
+
+function saveState(state) {
+  const write = stateWriteChain.then(async () => {
+    const temporary = `${statePath}.${process.pid}.${randomUUID()}.tmp`;
+    await writeFile(temporary, JSON.stringify(state), { flag: 'wx', mode: 0o640 });
+    const file = await open(temporary, 'r+');
+    try { await file.sync(); } finally { await file.close(); }
+    await rename(temporary, statePath);
+  });
+  stateWriteChain = write.catch(() => {});
+  return write;
+}
+
+async function cacheUsage() {
+  const names = await readdir(root).catch(() => []);
+  let bytes = 0;
+  let files = 0;
+  for (const name of names) {
+    if (!/^[\da-f]{64}$/i.test(name)) continue;
+    try { const info = await stat(path.join(root, name)); if (info.isFile()) { bytes += info.size; files += 1; } } catch {}
+  }
+  return { bytes, files };
+}
+
+function recordAsset(state, job, bytes, type, refresh = true) {
+  const assetTypes = job.kinds ? [...job.kinds] : [];
+  const fetchedAt = new Date().toISOString();
+  const contentHash = createHash('sha256').update(bytes).digest('hex');
+  const current = state.assets[job.key] ?? {
+    assetId: job.key,
+    provider: [...(job.providers ?? [])],
+    providerAssetId: job.source,
+    originalUrl: job.source,
+    canonicalEntityIds: [...(job.canonicalEntityIds ?? [])],
+    assetTypes,
+    contentHash,
+    contentType: type,
+    fileSize: bytes.length,
+    localPath: job.key,
+    language: job.language ?? null,
+    qualityMetadata: job.qualityMetadata ?? {},
+    fetchedAt,
+    lastVerifiedAt: fetchedAt,
+    lastAccessedAt: null,
+    expiry: job.expiry ?? null,
+    licenseMetadata: job.licenseMetadata ?? [],
+    attribution: (job.licenseMetadata ?? []).map(item => item.attribution).filter(Boolean).join('; '),
+    downloadStatus: 'cached',
+  };
+  current.provider = [...new Set([...(current.provider ?? []), ...(job.providers ?? [])])];
+  current.canonicalEntityIds = [...new Set([...(current.canonicalEntityIds ?? []), ...(job.canonicalEntityIds ?? [])])];
+  current.assetTypes = [...new Set([...(current.assetTypes ?? []), ...assetTypes])];
+  current.contentHash = contentHash;
+  current.contentType = type;
+  current.fileSize = bytes.length;
+  current.lastVerifiedAt = fetchedAt;
+  if (refresh) {
+    current.fetchedAt = fetchedAt;
+    current.expiry = job.expiry ?? current.expiry ?? null;
+  }
+  current.qualityMetadata = { ...(current.qualityMetadata ?? {}), ...(job.qualityMetadata ?? {}) };
+  for (const item of job.licenseMetadata ?? []) {
+    if (!current.licenseMetadata.some(existing => existing.provider === item.provider && existing.attribution === item.attribution)) {
+      current.licenseMetadata.push(item);
+    }
+  }
+  state.assets[job.key] = current;
+}
+
+const providerLicense = {
+  tmdb: { license: 'non-commercial use with TMDB attribution', attribution: 'TMDB', expiryDays: 30 },
+  omdb: { license: 'CC BY-NC 4.0', attribution: 'OMDb and contributors', expiryDays: null },
+  tvmaze: { license: 'CC BY-SA', attribution: 'TVmaze', expiryDays: 30 },
+  fanart: { license: 'fanart.tv contributor copyright retained', attribution: 'Fanart.tv', expiryDays: 7 },
+};
+
+function imageUrls(value, found = new Map(), provider = 'tmdb', personal = false, mediaId = null, featured = false, forced = false) {
+  if (Array.isArray(value)) {
+    for (const item of value) imageUrls(item, found, provider, personal, mediaId, featured, forced);
+  } else if (value && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      const kind = ({ posterUrl: 'poster', backdropUrl: 'backdrop', profileUrl: 'portrait', logoUrl: 'logo',
+        representativeArtwork: 'story', imageUrl: provider === 'tvmaze' ? 'poster' : undefined,
+        episodeImageUrl: provider === 'tvmaze' ? 'episode' : undefined })[key];
+      if (kind && typeof item === 'string') {
+        const source = normalizeArtworkSource(item);
+        if (source && (provider !== 'tmdb' || process.env.REPRISE_TMDB_ARTWORK_CACHE_ALLOWED === 'true')) {
+          const cacheKey = artworkCacheKey(source);
+          const priority = forced && (kind === 'poster' || kind === 'backdrop') ? -10 : forced ? -3 : featured ? -3
+            : (provider === 'omdb' || provider === 'fanart') && kind === 'poster' ? (personal ? -2 : -1)
+            : kind === 'poster' || kind === 'portrait' ? (personal ? 0 : 1) : (personal ? 1 : 2);
+          const job = found.get(cacheKey) ?? { key: cacheKey, source, kinds: new Set(), providers: new Set(),
+            canonicalEntityIds: new Set(), licenseMetadata: [], qualityMetadata: {}, priority, attempts: 0, nextAttemptAt: 0 };
+          job.kinds.add(kind);
+          job.providers.add(provider);
+          if (mediaId) job.canonicalEntityIds.add(mediaId);
+          const policy = providerLicense[provider];
+          const attribution = typeof value.copyright === 'string' ? value.copyright : policy?.attribution ?? provider;
+          if (!job.licenseMetadata.some(item => item.provider === provider && item.attribution === attribution)) {
+            job.licenseMetadata.push({ provider, license: policy?.license ?? 'terms_unverified', attribution,
+              copyrightLink: value.copyrightLink ?? null });
+          }
+          if (typeof value.language === 'string') job.language = value.language;
+          if (value.width || value.height || value.likes) job.qualityMetadata = {
+            ...job.qualityMetadata, width: value.width ?? null, height: value.height ?? null, likes: value.likes ?? null,
+          };
+          if (policy?.expiryDays) job.expiry = new Date(Date.now() + policy.expiryDays * 86400000).toISOString();
+          job.priority = Math.min(job.priority, priority);
+          found.set(cacheKey, job);
+        }
+      }
+      imageUrls(item, found, provider, personal, mediaId, featured, forced);
+    }
+  }
+  return found;
+}
+
+async function discoverFromDatabase(client, state, options) {
+  const relatedCandidates = await client.query(`
+    WITH top_seeds AS (
+      SELECT seed.id, seed.kind, source.payload,
+        CASE WHEN signal.favorite THEN 1.15 WHEN signal.liked THEN 1.05
+          WHEN signal.would_recommend THEN 1.0
+          ELSE 0.7 + greatest(0, coalesce(signal.rating, 7) - 7) * 0.1 END AS weight
+      FROM interaction_state signal
+      JOIN media seed ON seed.id = signal.media_id
+      JOIN media_provider_metadata source ON source.media_id = seed.id
+        AND source.provider = 'trakt' AND source.status = 'complete'
+      WHERE NOT signal.hidden AND NOT signal.not_interested
+        AND (signal.favorite OR signal.liked OR signal.would_recommend OR signal.rating >= 8)
+      ORDER BY signal.favorite DESC, signal.rating DESC, signal.liked DESC, seed.title
+      LIMIT 12
+    )
+    SELECT DISTINCT ON (identifier.media_id) identifier.media_id,
+      (seed.weight / related.ordinality::float) AS rank_score
+    FROM top_seeds seed
+    CROSS JOIN LATERAL jsonb_array_elements(CASE
+      WHEN jsonb_typeof(seed.payload->'related') = 'array' THEN seed.payload->'related'
+      ELSE '[]'::jsonb END) WITH ORDINALITY AS related(item, ordinality)
+    JOIN media_identifiers identifier ON identifier.provider = 'tmdb'
+      AND identifier.kind = seed.kind AND identifier.external_id = related.item->>'tmdbId'
+    WHERE NOT EXISTS (SELECT 1 FROM interaction_state seen WHERE seen.media_id = identifier.media_id
+      AND (seen.hidden OR seen.not_interested OR seen.watchlisted OR seen.watch_count > 0 OR seen.rating IS NOT NULL))
+    ORDER BY identifier.media_id, rank_score DESC
+  `);
+  const featuredIds = new Set(relatedCandidates.rows
+    .sort((a, b) => Number(b.rank_score) - Number(a.rank_score) || a.media_id.localeCompare(b.media_id))
+    .slice(0, 24).map(row => row.media_id));
+  const forcedIds = new Set(options.priorityMediaIds);
+  const rows = await client.query(`
+    SELECT metadata.media_id, metadata.provider, metadata.payload,
+      EXISTS (SELECT 1 FROM interaction_state state WHERE state.media_id = metadata.media_id) AS personal
+    FROM media_provider_metadata metadata WHERE metadata.provider IN ('tmdb', 'omdb', 'tvmaze', 'fanart')
+  `);
+  const found = new Map();
+  for (const row of rows.rows) {
+    const forced = forcedIds.has(row.media_id);
+    const featured = featuredIds.has(row.media_id) || forced;
+    imageUrls(row.payload, found, row.provider, row.personal || featured, row.media_id, featured, forced);
+  }
+  if (options.sourceUrl) {
+    const source = normalizeArtworkSource(options.sourceUrl);
+    const key = artworkCacheKey(source);
+    found.set(key, found.get(key) ?? { key, source, kinds: new Set(['fixture']), priority: 0, attempts: 0, nextAttemptAt: 0 });
+  }
+
+  if (process.env.OMDB_API_KEY && !options.fixtureDir) {
+    const candidates = await client.query(`
+      SELECT media.id, media.title, identifier.external_id AS imdb_id,
+        COALESCE(omdb.payload->>'posterUrl', '') AS poster_url,
+        COALESCE(omdb.payload->>'posterCheckedAt', '') AS poster_checked_at,
+        EXISTS (SELECT 1 FROM interaction_state state WHERE state.media_id = media.id) AS personal
+      FROM media_identifiers identifier
+      JOIN media ON media.id = identifier.media_id
+      LEFT JOIN media_provider_metadata omdb ON omdb.media_id = media.id AND omdb.provider = 'omdb'
+      WHERE identifier.provider = 'imdb' AND identifier.external_id ~ '^tt[0-9]{7,10}$'
+      ORDER BY personal DESC, media.title, media.id
+    `);
+    const grouped = new Map();
+    for (const row of candidates.rows) {
+      const candidate = grouped.get(row.imdb_id) ?? { imdbId: row.imdb_id, title: row.title, mediaIds: [], posterUrl: null, checked: false, personal: false };
+      candidate.mediaIds.push(row.id);
+      candidate.posterUrl ||= omdbPosterUrl(row.poster_url);
+      candidate.checked ||= Boolean(row.poster_checked_at);
+      candidate.personal ||= row.personal;
+      grouped.set(row.imdb_id, candidate);
+    }
+    const pending = [...grouped.values()].filter(item => !item.posterUrl && !item.checked
+      && !state.omdb.checked[item.imdbId]
+      && (!state.omdb.failures[item.imdbId] || state.omdb.failures[item.imdbId].nextAttemptAt <= Date.now()))
+      .sort((a, b) => Number(b.personal) - Number(a.personal) || a.title.localeCompare(b.title));
+    await enrichPosters(client, pending.slice(0, options.limit), state, found);
+  }
+  return found;
+}
+
+function retryDelay(response, attempt) {
+  const header = response?.headers?.get('retry-after');
+  const seconds = Number(header);
+  const requested = Number.isFinite(seconds) ? seconds * 1000 : header ? Date.parse(header) - Date.now() : 0;
+  return Math.min(5000, Math.max(250 * 2 ** attempt, Number.isFinite(requested) && requested > 0 ? requested : 0));
+}
+
+function updateProviderHealth(state, provider, capability, status, error = null) {
+  state.providers ??= {};
+  const providerState = state.providers[provider] ?? {};
+  const capabilityState = providerState[capability] ?? { successCount: 0, failureCount: 0 };
+  capabilityState.status = status;
+  capabilityState.lastAttemptAt = new Date().toISOString();
+  if (status === 'healthy') {
+    capabilityState.successCount += 1;
+    capabilityState.lastSuccessAt = capabilityState.lastAttemptAt;
+    capabilityState.lastError = null;
+  } else {
+    capabilityState.failureCount += 1;
+    capabilityState.lastError = error;
+  }
+  providerState[capability] = capabilityState;
+  state.providers[provider] = providerState;
+}
+
+function providerForSource(source) {
+  const host = new URL(source).hostname;
+  if (host === 'image.tmdb.org') return 'tmdb';
+  if (host === 'm.media-amazon.com') return 'omdb';
+  if (host === 'assets.fanart.tv') return 'fanart';
+  if (host === 'static.tvmaze.com') return 'tvmaze';
+  return 'unknown';
+}
+
+let lastTvmazeRequestAt = 0;
+async function pacedTvmaze(call) {
+  const wait = Math.max(0, 650 - (Date.now() - lastTvmazeRequestAt));
+  if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+  lastTvmazeRequestAt = Date.now();
+  return call();
+}
+
+let lastTraktRequestAt = 0;
+async function pacedTrakt(call) {
+  const wait = Math.max(0, 1000 - (Date.now() - lastTraktRequestAt));
+  if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+  lastTraktRequestAt = Date.now();
+  return call();
+}
+
+function cleanSummary(value) {
+  return typeof value === 'string' ? value.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1800) : null;
+}
+
+async function saveProviderRecord(client, mediaId, provider, status, payload, retryAfterAt, lastError = null) {
+  await client.query(`
+    INSERT INTO media_provider_metadata
+      (media_id, provider, status, payload, attempt_count, last_attempt_at, retry_after, fetched_at, last_error)
+    VALUES ($1, $2, $3, $4::jsonb, 1, now(), $5, $6, $7)
+    ON CONFLICT (media_id, provider) DO UPDATE SET
+      status = EXCLUDED.status,
+      payload = EXCLUDED.payload,
+      attempt_count = media_provider_metadata.attempt_count + 1,
+      last_attempt_at = now(),
+      retry_after = EXCLUDED.retry_after,
+      fetched_at = COALESCE(EXCLUDED.fetched_at, media_provider_metadata.fetched_at),
+      last_error = EXCLUDED.last_error
+  `, [mediaId, provider, status, JSON.stringify(payload), new Date(retryAfterAt),
+    status === 'complete' || status === 'partial' ? new Date() : null, lastError]);
+}
+
+async function enrichTvmaze(client, state, limit) {
+  const rows = await client.query(`
+    SELECT media.id, media.title, identifier.external_id AS imdb_id,
+      EXISTS (SELECT 1 FROM interaction_state current WHERE current.media_id = media.id) AS personal
+    FROM media_identifiers identifier
+    JOIN media ON media.id = identifier.media_id
+    LEFT JOIN media_provider_metadata cached ON cached.media_id = media.id AND cached.provider = 'tvmaze'
+    WHERE media.kind = 'series' AND identifier.provider = 'imdb'
+      AND identifier.external_id ~ '^tt[0-9]{7,10}$'
+      AND (cached.media_id IS NULL OR cached.retry_after IS NULL OR cached.retry_after <= now())
+    ORDER BY personal DESC, media.title, media.id
+    LIMIT $1
+  `, [Math.min(20, limit)]);
+  let success = 0;
+  let failure = 0;
+  for (const row of rows.rows) {
+    const show = await pacedTvmaze(() => lookupTvmazeShowByImdb(row.imdb_id));
+    if (show.status === 'not_found') {
+      await saveProviderRecord(client, row.id, 'tvmaze', 'not_found', {}, Date.now() + 7 * 86400000, 'show_not_found');
+      continue;
+    }
+    if (show.status === 'rate_limited') {
+      await saveProviderRecord(client, row.id, 'tvmaze', 'error', {}, Date.now() + show.retryAfterMs, 'rate_limited');
+      updateProviderHealth(state, 'tvmaze', 'metadata', 'rate_limited', 'rate_limited');
+      failure += 1;
+      continue;
+    }
+    if (show.status !== 'success') {
+      await saveProviderRecord(client, row.id, 'tvmaze', 'error', {}, Date.now() + 60 * 60000,
+        show.status === 'temporary_failure' ? show.code : show.status);
+      updateProviderHealth(state, 'tvmaze', 'metadata', 'unavailable', show.status);
+      failure += 1;
+      continue;
+    }
+    const episodeResult = await pacedTvmaze(() => getTvmazeEpisodes(show.value.id));
+    if (episodeResult.status !== 'success') {
+      const partial = { tvmazeId: show.value.id, name: show.value.name,
+        imageUrl: show.value.image?.original ?? show.value.image?.medium ?? null };
+      const retryAt = episodeResult.status === 'rate_limited' ? Date.now() + episodeResult.retryAfterMs : Date.now() + 60 * 60000;
+      await saveProviderRecord(client, row.id, 'tvmaze', 'partial', partial, retryAt,
+        episodeResult.status === 'temporary_failure' ? episodeResult.code : episodeResult.status);
+      updateProviderHealth(state, 'tvmaze', 'metadata', 'degraded', episodeResult.status);
+      failure += 1;
+      continue;
+    }
+    const episodes = episodeResult.value.map(episode => ({
+      id: episode.id, name: episode.name, season: episode.season, number: episode.number,
+      airdate: episode.airdate, airtime: episode.airtime, runtime: episode.runtime,
+      summary: cleanSummary(episode.summary), episodeImageUrl: episode.image?.medium ?? episode.image?.original ?? null,
+    }));
+    const today = new Date().toISOString().slice(0, 10);
+    const upcoming = episodes.filter(episode => episode.airdate && episode.airdate >= today)
+      .sort((a, b) => a.airdate.localeCompare(b.airdate) || (a.airtime ?? '').localeCompare(b.airtime ?? ''));
+    const payload = {
+      tvmazeId: show.value.id, name: show.value.name, status: show.value.status,
+      premiered: show.value.premiered, ended: show.value.ended, summary: cleanSummary(show.value.summary),
+      genres: show.value.genres ?? [], schedule: show.value.schedule,
+      network: show.value.network?.name ?? null, webChannel: show.value.webChannel?.name ?? null,
+      imageUrl: show.value.image?.original ?? show.value.image?.medium ?? null,
+      episodes, nextEpisode: upcoming[0] ?? null, attribution: 'TVmaze (CC BY-SA)',
+      fetchedAt: new Date().toISOString(),
+    };
+    await saveProviderRecord(client, row.id, 'tvmaze', 'complete', payload, Date.now() + 60 * 60000);
+    updateProviderHealth(state, 'tvmaze', 'metadata', 'healthy');
+    success += 1;
+    await saveState(state);
+  }
+  return { success, failure, candidates: rows.rows.length };
+}
+
+function fanartOptions(items, key) {
+  return (Array.isArray(items) ? items : []).flatMap(item => {
+    if (typeof item.url !== 'string' || typeof item.copyright !== 'string' || !item.copyright.trim()) return [];
+    const preview = item.url.replace('/fanart/', '/preview/');
+    const largePreview = item.url.replace('/fanart/', '/bigpreview/');
+    if (!normalizeArtworkSource(preview)) return [];
+    return [{
+      [key]: preview,
+      largePreviewUrl: normalizeArtworkSource(largePreview) ? largePreview : preview,
+      originalUrl: item.url,
+      language: item.lang ?? null,
+      likes: Number(item.likes) || 0,
+      copyright: item.copyright,
+      copyrightLink: item.copyright_link ?? null,
+      added: item.added ?? null,
+      width: Number(item.width) || null,
+      height: Number(item.height) || null,
+    }];
+  }).sort((a, b) => Number(b.language === 'en') - Number(a.language === 'en') || b.likes - a.likes);
+}
+
+async function enrichFanart(client, state, limit) {
+  if (!process.env.FANART_TV_API_KEY) return { success: 0, failure: 0, candidates: 0, enabled: false };
+  const rows = await client.query(`
+    SELECT media.id, media.kind, identifier.external_id AS tmdb_id,
+      EXISTS (SELECT 1 FROM interaction_state current WHERE current.media_id = media.id) AS personal
+    FROM media_identifiers identifier
+    JOIN media ON media.id = identifier.media_id
+    LEFT JOIN media_provider_metadata cached ON cached.media_id = media.id AND cached.provider = 'fanart'
+    WHERE identifier.provider = 'tmdb' AND media.kind IN ('movie', 'series')
+      AND (cached.media_id IS NULL OR cached.retry_after IS NULL OR cached.retry_after <= now())
+    ORDER BY personal DESC, media.title, media.id
+    LIMIT $1
+  `, [Math.min(10, limit)]);
+  let success = 0;
+  let failure = 0;
+  for (const row of rows.rows) {
+    await pacedTvmaze(async () => {
+      const url = new URL('https://webservice.fanart.tv/v3.2/' + (row.kind === 'movie' ? 'movies/' : 'tv/') + encodeURIComponent(row.tmdb_id));
+      if (row.kind === 'series') url.searchParams.set('source', 'tmdb');
+      const response = await safeFetch(url, { headers: { 'api-key': process.env.FANART_TV_API_KEY, Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000) }, ['webservice.fanart.tv']);
+      if (response.status === 404) return { status: 'not_found' };
+      if (response.status === 429) return { status: 'rate_limited', retryAfterMs: retryDelay(response, 0) };
+      if (!response.ok) return { status: 'temporary_failure', code: 'http_' + response.status };
+      try { return { status: 'success', value: await response.json() }; }
+      catch { return { status: 'invalid_response' }; }
+    }).then(async result => {
+      if (result.status === 'not_found') {
+        await saveProviderRecord(client, row.id, 'fanart', 'not_found', {}, Date.now() + 7 * 86400000, 'artwork_not_found');
+        return;
+      }
+      if (result.status !== 'success') {
+        const retryAt = result.status === 'rate_limited' ? Date.now() + result.retryAfterMs : Date.now() + 60 * 60000;
+        const error = result.status === 'temporary_failure' ? result.code : result.status;
+        await saveProviderRecord(client, row.id, 'fanart', 'error', {}, retryAt, error);
+        updateProviderHealth(state, 'fanart', 'metadata', result.status === 'rate_limited' ? 'rate_limited' : 'degraded', error);
+        failure += 1;
+        return;
+      }
+      const data = result.value;
+      const posterOptions = fanartOptions(row.kind === 'movie' ? data.movieposter : data.tvposter, 'posterUrl');
+      const backdropOptions = fanartOptions(row.kind === 'movie' ? data.moviebackground : data.showbackground, 'backdropUrl');
+      const logoOptions = fanartOptions(row.kind === 'movie' ? (data.hdmovielogo ?? data.movielogo) : (data.hdtvlogo ?? data.clearlogo ?? data.tvlogo), 'logoUrl');
+      const bannerOptions = fanartOptions(row.kind === 'movie' ? data.moviebanner : data.tvbanner, 'bannerUrl');
+      const payload = {
+        provider: 'fanart',
+        mediaType: row.kind,
+        tmdbId: row.tmdb_id,
+        posterUrl: posterOptions[0]?.posterUrl ?? null,
+        backdropUrl: backdropOptions[0]?.backdropUrl ?? null,
+        logoUrl: logoOptions[0]?.logoUrl ?? null,
+        bannerUrl: bannerOptions[0]?.bannerUrl ?? null,
+        posterOptions,
+        backdropOptions,
+        logoOptions,
+        bannerOptions,
+        licenseStatus: 'fanart contributor copyright retained',
+        fetchedAt: new Date().toISOString(),
+      };
+      const hasArt = posterOptions.length + backdropOptions.length + logoOptions.length + bannerOptions.length > 0;
+      await saveProviderRecord(client, row.id, 'fanart', hasArt ? 'complete' : 'partial', payload, Date.now() + 7 * 86400000,
+        hasArt ? null : 'no_copyright_attributed_artwork');
+      updateProviderHealth(state, 'fanart', 'metadata', 'healthy');
+      success += 1;
+    }).catch(async error => {
+      await saveProviderRecord(client, row.id, 'fanart', 'error', {}, Date.now() + 60 * 60000, error.cause?.code || error.name);
+      updateProviderHealth(state, 'fanart', 'metadata', 'unavailable', error.cause?.code || error.name);
+      failure += 1;
+    });
+    await saveState(state);
+  }
+  return { success, failure, candidates: rows.rows.length, enabled: true };
+}
+
+async function enrichTrakt(client, state, limit) {
+  const clientId = process.env.TRAKT_CLIENT_ID;
+  if (!clientId) return { success: 0, failure: 0, candidates: 0, enabled: false };
+  const rows = await client.query(`
+    SELECT media.id, media.kind, identifier.external_id AS tmdb_id,
+      (SELECT max(CASE WHEN current.favorite THEN 5 WHEN current.liked THEN 4
+          WHEN current.would_recommend THEN 3 ELSE current.rating END)
+       FROM interaction_state current WHERE current.media_id = media.id
+         AND NOT current.hidden AND NOT current.not_interested) AS taste_strength
+    FROM media_identifiers identifier
+    JOIN media ON media.id = identifier.media_id AND media.kind = identifier.kind
+    LEFT JOIN media_provider_metadata cached ON cached.media_id = media.id AND cached.provider = 'trakt'
+    WHERE identifier.provider = 'tmdb' AND media.kind IN ('movie', 'series')
+      AND identifier.external_id ~ '^[0-9]{1,12}$'
+      AND EXISTS (SELECT 1 FROM interaction_state current WHERE current.media_id = media.id
+        AND NOT current.hidden AND NOT current.not_interested
+        AND (current.favorite OR current.liked OR current.would_recommend OR current.rating >= 8))
+      AND (cached.media_id IS NULL OR cached.retry_after IS NULL OR cached.retry_after <= now())
+    ORDER BY taste_strength DESC NULLS LAST, media.title, media.id
+    LIMIT $1
+  `, [Math.min(8, limit)]);
+  let success = 0;
+  let failure = 0;
+  for (const row of rows.rows) {
+    const result = await pacedTrakt(() => requestTraktRelated(row.kind, row.tmdb_id, clientId, safeFetch));
+    if (result.status === 'not_found') {
+      await saveProviderRecord(client, row.id, 'trakt', 'not_found', {}, Date.now() + 7 * 86400000, 'related_titles_not_found');
+      continue;
+    }
+    if (result.status !== 'success') {
+      const retryAt = result.status === 'rate_limited' ? Date.now() + result.retryAfterMs
+        : result.status === 'authentication_failed' || result.status === 'authentication_required'
+          ? Date.now() + 24 * 60 * 60 * 1000 : Date.now() + 60 * 60 * 1000;
+      const error = result.status === 'temporary_failure' ? result.code : result.status;
+      await saveProviderRecord(client, row.id, 'trakt', 'error', {}, retryAt, error);
+      updateProviderHealth(state, 'trakt', 'recommendations', result.status === 'rate_limited'
+        ? 'rate_limited' : result.status === 'authentication_failed' || result.status === 'authentication_required'
+          ? 'authentication_required' : 'degraded', error);
+      failure += 1;
+      continue;
+    }
+    const payload = {
+      source: 'trakt-related',
+      seedTmdbId: Number(row.tmdb_id),
+      related: result.value,
+      attribution: 'Trakt related titles',
+      fetchedAt: new Date().toISOString(),
+    };
+    await saveProviderRecord(client, row.id, 'trakt', 'complete', payload, Date.now() + 7 * 86400000);
+    updateProviderHealth(state, 'trakt', 'recommendations', 'healthy');
+    success += 1;
+    await saveState(state);
+  }
+  return { success, failure, candidates: rows.rows.length, enabled: true };
+}
+
+async function fetchOmdbPoster(imdbId, state) {
+  const url = new URL('https://www.omdbapi.com/');
+  url.searchParams.set('apikey', process.env.OMDB_API_KEY);
+  url.searchParams.set('i', imdbId);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const day = new Date().toISOString().slice(0, 10);
+    if (state.omdb.day !== day) state.omdb = { day, requests: 0, checked: {}, failures: {} };
+    if (state.omdb.requests >= omdbDailyLimit) return { quota: true };
+    state.omdb.requests += 1;
+    await saveState(state);
+    try {
+      const response = await safeFetch(url, { signal: AbortSignal.timeout(8000) }, ['www.omdbapi.com']);
+      if (response.status === 429) {
+        updateProviderHealth(state, 'omdb', 'metadata', 'rate_limited', 'http_429');
+        if (attempt < 2) { await new Promise(resolve => setTimeout(resolve, retryDelay(response, attempt))); continue; }
+        return { error: 'http_429', retryAfter: Date.now() + 60 * 60 * 1000 };
+      }
+      if (!response.ok) {
+        updateProviderHealth(state, 'omdb', 'metadata', 'unavailable', 'http_' + response.status);
+        return { error: 'http_' + response.status, retryAfter: Date.now() + 60 * 60 * 1000 };
+      }
+      const data = await response.json();
+      if (data.Response !== 'True' && /limit/i.test(data.Error || '')) {
+        updateProviderHealth(state, 'omdb', 'metadata', 'rate_limited', 'daily_limit');
+        return { quota: true };
+      }
+      updateProviderHealth(state, 'omdb', 'metadata', 'healthy');
+      return { posterUrl: data.Response === 'True' ? omdbPosterUrl(data.Poster) : null };
+    } catch (error) {
+      if (attempt === 2) {
+        updateProviderHealth(state, 'omdb', 'metadata', 'unavailable', error.cause?.code || error.name);
+        return { error: error.cause?.code || error.name, retryAfter: Date.now() + 60 * 60 * 1000 };
+      }
+      await new Promise(resolve => setTimeout(resolve, 250 * 2 ** attempt));
+    }
+  }
+  return { error: 'request_failed', retryAfter: Date.now() + 60 * 60 * 1000 };
+}
+
+async function enrichPosters(client, candidates, state, found) {
+  let next = 0;
+  let quotaReached = false;
+  const workers = Array.from({ length: Math.min(omdbConcurrency, candidates.length) }, async () => {
+    while (next < candidates.length && !quotaReached) {
+      const candidate = candidates[next++];
+      const result = await fetchOmdbPoster(candidate.imdbId, state);
+      if (result.quota) { quotaReached = true; break; }
+      if (result.error) {
+        state.omdb.failures[candidate.imdbId] = { error: result.error, nextAttemptAt: result.retryAfter };
+        await saveState(state);
+        continue;
+      }
+      state.omdb.checked[candidate.imdbId] = Date.now();
+      delete state.omdb.failures[candidate.imdbId];
+      if (result.posterUrl) {
+        for (const mediaId of candidate.mediaIds) {
+          await client.query(`
+            INSERT INTO media_provider_metadata (media_id, provider, status, payload, attempt_count, last_attempt_at, fetched_at)
+            VALUES ($1, 'omdb', 'complete', jsonb_build_object('posterUrl', $2::text, 'posterCheckedAt', now()), 1, now(), now())
+            ON CONFLICT (media_id, provider) DO UPDATE SET
+              payload = media_provider_metadata.payload || jsonb_build_object('posterUrl', $2::text, 'posterCheckedAt', now()),
+              last_attempt_at = now(), last_error = NULL
+          `, [mediaId, result.posterUrl]);
+        }
+        const source = normalizeArtworkSource(result.posterUrl);
+        if (source) {
+          const key = artworkCacheKey(source);
+          const job = found.get(key) ?? { key, source, kinds: new Set(), priority: candidate.personal ? -2 : -1, attempts: 0, nextAttemptAt: 0 };
+          job.kinds.add('poster');
+          job.priority = Math.min(job.priority, candidate.personal ? -2 : -1);
+          found.set(key, job);
+        }
+      } else {
+        for (const mediaId of candidate.mediaIds) {
+          await client.query(`
+            INSERT INTO media_provider_metadata (media_id, provider, status, payload, attempt_count, last_attempt_at, fetched_at)
+            VALUES ($1, 'omdb', 'complete', jsonb_build_object('posterUrl', NULL, 'posterCheckedAt', now()), 1, now(), now())
+            ON CONFLICT (media_id, provider) DO UPDATE SET
+              payload = media_provider_metadata.payload || jsonb_build_object('posterUrl', NULL, 'posterCheckedAt', now()),
+              last_attempt_at = now()
+          `, [mediaId]);
+        }
+      }
+      await saveState(state);
+    }
+  });
+  await Promise.all(workers);
+}
+
+async function readBounded(response, maxBytes) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('empty_response');
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) { await reader.cancel(); throw new Error('image_too_large'); }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks, size);
+}
+
+async function fixtureBytes(directory, key) {
+  for (const name of [key, `${key}.jpg`, `${key}.jpeg`, `${key}.png`, `${key}.webp`]) {
+    try { return await readFile(path.join(directory, name)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  throw new Error('fixture_missing');
+}
+
+let commitChain = Promise.resolve();
+async function storeImage(key, bytes, type, forceReplace = false) {
+  let release;
+  const previous = commitChain;
+  commitChain = new Promise(resolve => { release = resolve; });
+  await previous;
+  try {
+    const target = path.join(root, key);
+    let replacedBytes = 0;
+    let replacedFiles = 0;
+    try {
+      const current = await readFile(target);
+      const currentType = artworkContentType(current);
+      replacedBytes = current.length;
+      replacedFiles = 1;
+      if (!forceReplace && current.length <= maxFileBytes && currentType) return { bytes: current, type: currentType };
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const usage = await cacheUsage();
+    if (usage.files - replacedFiles + 1 > maxCacheFiles || usage.bytes - replacedBytes + bytes.length > maxCacheBytes) {
+      throw new Error('cache_limit_reached');
+    }
+    if (artworkContentType(bytes) !== type) throw new Error('invalid_image_content');
+    const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      const file = await open(temporary, 'wx', 0o640);
+      try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
+      await rename(temporary, target);
+    } catch (error) {
+      await unlink(temporary).catch(() => {});
+      throw error;
+    }
+    return { bytes, type };
+  } finally { release(); }
+}
+
+async function download(job, options, state) {
+  if (options.fixtureDir) {
+    const bytes = await fixtureBytes(options.fixtureDir, job.key);
+    const type = artworkContentType(bytes);
+    if (!type) throw new Error('invalid_fixture_image');
+    const cached = await storeImage(job.key, bytes, type);
+    recordAsset(state, job, cached.bytes, cached.type);
+    updateProviderHealth(state, providerForSource(job.source), 'artwork', 'healthy');
+    job.status = 'cached'; job.cachedAt = Date.now(); job.bytes = bytes.length;
+    return;
+  }
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await safeFetch(job.source, { headers: { Accept: 'image/jpeg,image/png,image/webp' },
+        signal: AbortSignal.timeout(10000), maxBytes: maxFileBytes },
+        ['image.tmdb.org', 'm.media-amazon.com', 'static.tvmaze.com', 'assets.fanart.tv']);
+      if (response.status === 429 && attempt < 2) { await new Promise(resolve => setTimeout(resolve, retryDelay(response, attempt))); continue; }
+      if (!response.ok) throw new Error(`http_${response.status}`);
+      const declared = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(declared)) throw new Error('unsupported_content_type');
+      const bytes = await readBounded(response, maxFileBytes);
+      const actual = artworkContentType(bytes);
+      if (!actual || actual !== declared) throw new Error('invalid_image_content');
+      const cached = await storeImage(job.key, bytes, actual, Boolean(job.forceRefresh));
+      recordAsset(state, job, cached.bytes, cached.type);
+      updateProviderHealth(state, providerForSource(job.source), 'artwork', 'healthy');
+      job.status = 'cached'; job.cachedAt = Date.now(); job.bytes = bytes.length; job.lastError = null;
+      return;
+    } catch (error) {
+      job.attempts = (job.attempts || 0) + 1;
+      job.lastError = error.cause?.code || error.message || error.name;
+      if (attempt === 2) {
+        job.status = 'failed';
+        job.nextAttemptAt = Date.now() + Math.min(24 * 60 * 60 * 1000, 60 * 1000 * 2 ** Math.min(job.attempts, 10));
+        updateProviderHealth(state, providerForSource(job.source), 'artwork',
+          job.lastError === 'http_404' ? 'degraded' : 'unavailable', job.lastError);
+        throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, Math.min(3000, 300 * 2 ** attempt)));
+    }
+  }
+}
+
+async function processRun(options) {
+  await mkdir(root, { recursive: true });
+  const state = await loadState();
+  let client;
+  try { client = await connect(); } catch (error) { if (!options.sourceUrl) throw error; }
+  let locked = false;
+  try {
+    if (client) {
+      const lock = await client.query("SELECT pg_try_advisory_lock(hashtext('reprise-artwork-cache')) AS locked");
+      if (!lock.rows[0].locked) throw new Error('Another artwork worker already owns the queue.');
+      locked = true;
+    }
+    const enrichment = client
+      ? {
+          tvmaze: await enrichTvmaze(client, state, options.limit),
+          fanart: await enrichFanart(client, state, options.limit),
+          trakt: await enrichTrakt(client, state, options.limit),
+        }
+      : { tvmaze: { success: 0, failure: 0, candidates: 0 }, fanart: { success: 0, failure: 0, candidates: 0, enabled: false },
+        trakt: { success: 0, failure: 0, candidates: 0, enabled: false } };
+    const discovered = client ? await discoverFromDatabase(client, state, options) : new Map();
+    if (options.sourceUrl && !client) {
+      const source = normalizeArtworkSource(options.sourceUrl);
+      const key = artworkCacheKey(source);
+      discovered.set(key, { key, source, kinds: new Set(['fixture']), priority: 0 });
+    }
+    const priorJobs = state.jobs;
+    state.jobs = Object.fromEntries(Object.entries(priorJobs).filter(([, job]) => job.status === 'failed'
+      && (providerForSource(job.source) !== 'tmdb' || process.env.REPRISE_TMDB_ARTWORK_CACHE_ALLOWED === 'true')));
+    const pending = [];
+    let alreadyCached = 0;
+    for (const [key, job] of discovered) {
+      const previous = priorJobs[key];
+      if (previous && (previous.nextAttemptAt || 0) > Date.now()) continue;
+      const currentAsset = state.assets[key];
+      const expiry = currentAsset?.expiry ? Date.parse(currentAsset.expiry) : Number.NaN;
+      const expired = Boolean(currentAsset && job.expiry &&
+        (!Number.isFinite(expiry) || expiry <= Date.now()));
+      try {
+        const bytes = await readFile(path.join(root, key));
+        const type = artworkContentType(bytes);
+        if (type && bytes.length <= maxFileBytes && !expired) {
+          recordAsset(state, job, bytes, type, !currentAsset);
+          alreadyCached += 1;
+          delete state.jobs[key];
+          continue;
+        }
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      pending.push([key, { ...job, forceRefresh: expired, attempts: previous?.attempts || 0 }]);
+    }
+    pending.sort((a, b) => (a[1].priority ?? 1) - (b[1].priority ?? 1) || (a[1].nextAttemptAt ?? 0) - (b[1].nextAttemptAt ?? 0));
+    pending.splice(options.limit);
+    await saveState(state);
+    let successes = 0; let failures = 0;
+    let nextJob = 0;
+    const workers = Array.from({ length: Math.min(artworkConcurrency, pending.length) }, async () => {
+      while (nextJob < pending.length) {
+        const [key, job] = pending[nextJob++];
+        const working = { key, ...job };
+        try { await download(working, options, state); delete state.jobs[key]; successes += 1; }
+        catch { state.jobs[key] = { ...working, status: 'failed', attempts: working.attempts || 1, nextAttemptAt: working.nextAttemptAt || Date.now() + 60000 }; failures += 1; }
+        await saveState(state);
+      }
+    });
+    await Promise.all(workers);
+    const usage = await cacheUsage();
+    console.log(JSON.stringify({ discovered: discovered.size, alreadyCached, attempted: pending.length, successes, failures, enrichment,
+      retrying: Object.keys(state.jobs).length, cacheFiles: usage.files, cacheBytes: usage.bytes,
+      omdbRequestsToday: state.omdb.requests, omdbDailyLimit }));
+  } finally {
+    if (locked) await client.query("SELECT pg_advisory_unlock(hashtext('reprise-artwork-cache'))").catch(() => {});
+    await client?.end();
+  }
+}
+
+async function main() {
+  const options = parseArgs(process.argv.slice(2));
+  await mkdir(root, { recursive: true });
+  if (!options.watch) return processRun(options);
+  for (;;) { await processRun(options).catch(error => console.error(`artwork worker error: ${error.message}`)); await new Promise(resolve => setTimeout(resolve, 60000)); }
+}
+
+main().catch(error => { console.error(`artwork worker stopped: ${error.message}`); process.exitCode = 1; });

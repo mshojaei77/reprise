@@ -1,13 +1,16 @@
 import type { NextConfig } from "next";
 
+const tmdbImageBase = new URL(process.env.TMDB_IMAGE_BASE_URL || 'https://image.tmdb.org/t/p');
+
 const nextConfig: NextConfig = {
+  output: 'standalone',
   images: {
-    domains: ['image.tmdb.org'],
     remotePatterns: [
       {
-        protocol: 'https',
-        hostname: 'image.tmdb.org',
-        pathname: '/t/p/**',
+        protocol: tmdbImageBase.protocol.slice(0, -1) as 'http' | 'https',
+        hostname: tmdbImageBase.hostname,
+        port: tmdbImageBase.port,
+        pathname: `${tmdbImageBase.pathname.replace(/\/+$/, '')}/**`,
       },
     ],
   },

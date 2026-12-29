@@ -7,6 +7,7 @@ export interface Credit {
   id: number;
   name: string;
   profile_path: string | null;
+  profile_url?: string | null;
   character?: string;
   job?: string;
   department?: string;
@@ -75,6 +76,8 @@ export interface TMDBMediaItem {
   original_name?: string;
   poster_path?: string | null;
   backdrop_path?: string | null;
+  poster_url?: string | null;
+  backdrop_url?: string | null;
   overview?: string;
   release_date?: string;
   first_air_date?: string;
@@ -93,6 +96,8 @@ export interface MediaBase {
   id: number;
   poster_path: string | null;
   backdrop_path: string | null;
+  poster_url?: string | null;
+  backdrop_url?: string | null;
   overview: string;
   vote_average: number;
   vote_count: number;
@@ -124,13 +129,16 @@ export interface SearchPerson {
 }
 
 export interface SearchResult extends TMDBMediaItem {
+  awards?: Award[];
   metadata?: CatalogMetadata & {
     cast_info?: string;
     role?: string;
+    matching_awards?: Award[];
   };
 }
 
 export interface MovieDetails extends Movie {
+  imdb_id?: string;
   budget: number;
   genres: Genre[];
   homepage: string | null;
@@ -148,17 +156,24 @@ export interface MovieDetails extends Movie {
   similar?: {
     results: SimilarMovie[];
   };
+  recommendations?: {
+    results: Movie[];
+  };
   awards?: Award[];
   production_companies?: ProductionCompany[];
   production_countries?: ProductionCountry[];
 }
 
 export interface SimilarMovie extends Movie {
-  similarity_score?: number;
-  similarity_details?: SimilarityDetails;
+  similarity_score: number;
+  similarity_raw_score: number;
+  similarity_reasons: string[];
 }
 
 export interface TVShowDetails extends TVShow {
+  external_ids?: {
+    imdb_id?: string;
+  };
   created_by: Credit[];
   episode_run_time: number[];
   homepage: string | null;
@@ -185,17 +200,22 @@ export interface TVShowDetails extends TVShow {
   similar?: {
     results: SimilarTVShow[];
   };
+  recommendations?: {
+    results: TVShow[];
+  };
   awards?: Award[];
   production_countries?: ProductionCountry[];
 }
 
 export interface SimilarTVShow extends TVShow {
-  similarity_score?: number;
-  similarity_details?: SimilarityDetails;
+  similarity_score: number;
+  similarity_raw_score: number;
+  similarity_reasons: string[];
 }
 
 export interface CatalogMetadata extends TMDBMediaItem {
   runtime?: number;
+  awards?: Award[];
 }
 
 export interface CatalogItem extends TMDBMediaItem {

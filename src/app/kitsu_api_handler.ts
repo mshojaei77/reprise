@@ -1,5 +1,12 @@
+import 'server-only';
+import { isOffline } from '@/lib/offline';
+
 const KITSU_API_BASE = 'https://kitsu.io/api/edge';
 
+function fetchKitsu(url: string, init: RequestInit) {
+  if (isOffline()) throw new Error('Kitsu is disabled in offline mode');
+  return fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
+}
 interface KitsuResponse<T> {
   data: T[];
   meta: {
@@ -55,7 +62,7 @@ interface KitsuAnime {
 
 export async function searchAnime(query: string, limit: number = 250) {
   try {
-    const response = await fetch(
+    const response = await fetchKitsu(
       `${KITSU_API_BASE}/anime?filter[text]=${encodeURIComponent(query)}&page[limit]=${limit}`,
       {
         headers: {
@@ -74,7 +81,7 @@ export async function searchAnime(query: string, limit: number = 250) {
 
 export async function getTrendingAnime(limit: number = 250) {
   try {
-    const response = await fetch(
+    const response = await fetchKitsu(
       `${KITSU_API_BASE}/trending/anime?page[limit]=${limit}`,
       {
         headers: {
@@ -94,7 +101,7 @@ export async function getTrendingAnime(limit: number = 250) {
 export async function getPopularThisYear(limit: number = 250) {
   const currentYear = new Date().getFullYear();
   try {
-    const response = await fetch(
+    const response = await fetchKitsu(
       `${KITSU_API_BASE}/anime?filter[seasonYear]=${currentYear}&sort=-userCount&page[limit]=${limit}`,
       {
         headers: {
@@ -113,7 +120,7 @@ export async function getPopularThisYear(limit: number = 250) {
 
 export async function getMostPopularAllTime(limit: number = 250) {
   try {
-    const response = await fetch(
+    const response = await fetchKitsu(
       `${KITSU_API_BASE}/anime?sort=-userCount&page[limit]=${limit}`,
       {
         headers: {
@@ -132,7 +139,7 @@ export async function getMostPopularAllTime(limit: number = 250) {
 
 export async function getAnimeDetails(id: string) {
   try {
-    const response = await fetch(
+    const response = await fetchKitsu(
       `${KITSU_API_BASE}/anime/${id}?include=categories,characters`,
       {
         headers: {

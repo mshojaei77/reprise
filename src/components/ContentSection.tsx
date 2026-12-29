@@ -1,5 +1,6 @@
+import { SafeImage } from '@/components/cinema/safe-image';
 import { motion } from 'framer-motion';
-import { FiPlay, FiPlus } from 'react-icons/fi';
+import { FiArrowUpRight } from 'react-icons/fi';
 import { useRouter } from 'next/navigation';
 import type { CatalogItem } from '@/types/tmdb';
 
@@ -65,20 +66,18 @@ export default function ContentSection({ title, isLoading, activeTab, content }:
             className="bg-[var(--background)] rounded-lg overflow-hidden hover:shadow-xl transition-all duration-300"
           >
             <div className="aspect-[2/3] relative">
-              <img
-                src={`https://image.tmdb.org/t/p/w500${item.poster_path}`}
+              {item.poster_url ? <SafeImage
+                src={item.poster_url}
                 alt={item.title || item.name || 'Untitled'}
-                className="object-cover w-full h-full"
-                loading="lazy"
-              />
+                fill
+                unoptimized
+                sizes="(max-width: 460px) 45vw, 190px"
+              /> : <div className="w-full h-full bg-[var(--background)]/50" aria-hidden="true" />}
               <div className="card-hover-overlay">
                 <div className="flex justify-between items-start">
                   <span className="bg-[var(--accent)] px-2 py-1 rounded-full text-sm">
                     ⭐ {item.vote_average ? Number(item.vote_average).toFixed(1) : '0'}
                   </span>
-                  <button className="p-2 hover:text-[var(--accent)]">
-                    <FiPlus size={20} />
-                  </button>
                 </div>
                 <div className="space-y-4">
                   <p className="text-sm line-clamp-3">
@@ -88,7 +87,7 @@ export default function ContentSection({ title, isLoading, activeTab, content }:
                     onClick={() => handleViewDetails(item.id)}
                     className="w-full gradient-bg py-2 rounded-full flex items-center justify-center gap-2"
                   >
-                    <FiPlay /> View Details
+                    <FiArrowUpRight /> Explore title
                   </button>
                 </div>
               </div>

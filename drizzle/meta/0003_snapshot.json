@@ -1,0 +1,802 @@
+{
+  "id": "4f15de0a-d49d-4568-a644-6bb301f3f870",
+  "prevId": "aa4e7f63-b64a-43e8-bf5b-d26ede43066e",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.interaction_events": {
+      "name": "interaction_events",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "sequence": {
+          "name": "sequence",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "interaction_events_sequence_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "2147483647",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "profile_id": {
+          "name": "profile_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "media_id": {
+          "name": "media_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "interaction_kind",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "context": {
+          "name": "context",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "idempotency_key": {
+          "name": "idempotency_key",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "schema_version": {
+          "name": "schema_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "reverts_event_id": {
+          "name": "reverts_event_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "interaction_events_profile_media_sequence": {
+          "name": "interaction_events_profile_media_sequence",
+          "columns": [
+            {
+              "expression": "profile_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "media_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "sequence",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "interaction_events_profile_id_profiles_id_fk": {
+          "name": "interaction_events_profile_id_profiles_id_fk",
+          "tableFrom": "interaction_events",
+          "tableTo": "profiles",
+          "columnsFrom": [
+            "profile_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "interaction_events_media_id_media_id_fk": {
+          "name": "interaction_events_media_id_media_id_fk",
+          "tableFrom": "interaction_events",
+          "tableTo": "media",
+          "columnsFrom": [
+            "media_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "interaction_events_profile_id_media_id_reverts_event_id_interaction_events_profile_id_media_id_id_fk": {
+          "name": "interaction_events_profile_id_media_id_reverts_event_id_interaction_events_profile_id_media_id_id_fk",
+          "tableFrom": "interaction_events",
+          "tableTo": "interaction_events",
+          "columnsFrom": [
+            "profile_id",
+            "media_id",
+            "reverts_event_id"
+          ],
+          "columnsTo": [
+            "profile_id",
+            "media_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "interaction_events_sequence_unique": {
+          "name": "interaction_events_sequence_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "sequence"
+          ]
+        },
+        "interaction_events_profile_idempotency_key": {
+          "name": "interaction_events_profile_idempotency_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "profile_id",
+            "idempotency_key"
+          ]
+        },
+        "interaction_events_profile_media_id_key": {
+          "name": "interaction_events_profile_media_id_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "profile_id",
+            "media_id",
+            "id"
+          ]
+        },
+        "interaction_events_revert_once": {
+          "name": "interaction_events_revert_once",
+          "nullsNotDistinct": false,
+          "columns": [
+            "reverts_event_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "interaction_events_revert_target": {
+          "name": "interaction_events_revert_target",
+          "value": "\n    (\"interaction_events\".\"kind\" = 'interaction_reverted') = (\"interaction_events\".\"reverts_event_id\" IS NOT NULL)\n    AND \"interaction_events\".\"reverts_event_id\" IS DISTINCT FROM \"interaction_events\".\"id\"\n  "
+        },
+        "interaction_events_rating": {
+          "name": "interaction_events_rating",
+          "value": "\n    CASE WHEN \"interaction_events\".\"kind\" IN ('rating_submitted', 'rating_updated')\n      THEN CASE WHEN jsonb_typeof(\"interaction_events\".\"context\"->'rating') = 'number'\n        THEN (\"interaction_events\".\"context\"->>'rating')::numeric BETWEEN 0 AND 10 ELSE false END\n      ELSE true END\n  "
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.interaction_state": {
+      "name": "interaction_state",
+      "schema": "",
+      "columns": {
+        "profile_id": {
+          "name": "profile_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "media_id": {
+          "name": "media_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "favorite": {
+          "name": "favorite",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rating": {
+          "name": "rating",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "watchlisted": {
+          "name": "watchlisted",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "not_interested": {
+          "name": "not_interested",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hidden": {
+          "name": "hidden",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "wants_to_rewatch": {
+          "name": "wants_to_rewatch",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "watch_count": {
+          "name": "watch_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rewatch_count": {
+          "name": "rewatch_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "last_watched_at": {
+          "name": "last_watched_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "interaction_state_profile_id_profiles_id_fk": {
+          "name": "interaction_state_profile_id_profiles_id_fk",
+          "tableFrom": "interaction_state",
+          "tableTo": "profiles",
+          "columnsFrom": [
+            "profile_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "interaction_state_media_id_media_id_fk": {
+          "name": "interaction_state_media_id_media_id_fk",
+          "tableFrom": "interaction_state",
+          "tableTo": "media",
+          "columnsFrom": [
+            "media_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "interaction_state_profile_id_media_id_pk": {
+          "name": "interaction_state_profile_id_media_id_pk",
+          "columns": [
+            "profile_id",
+            "media_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.local_accounts": {
+      "name": "local_accounts",
+      "schema": "",
+      "columns": {
+        "username": {
+          "name": "username",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "profile_id": {
+          "name": "profile_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "password_hash": {
+          "name": "password_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "local_accounts_profile_id_profiles_id_fk": {
+          "name": "local_accounts_profile_id_profiles_id_fk",
+          "tableFrom": "local_accounts",
+          "tableTo": "profiles",
+          "columnsFrom": [
+            "profile_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "local_accounts_profile_id_unique": {
+          "name": "local_accounts_profile_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "profile_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.local_sessions": {
+      "name": "local_sessions",
+      "schema": "",
+      "columns": {
+        "token_hash": {
+          "name": "token_hash",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "profile_id": {
+          "name": "profile_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "local_sessions_profile_expiry": {
+          "name": "local_sessions_profile_expiry",
+          "columns": [
+            {
+              "expression": "profile_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "local_sessions_profile_id_profiles_id_fk": {
+          "name": "local_sessions_profile_id_profiles_id_fk",
+          "tableFrom": "local_sessions",
+          "tableTo": "profiles",
+          "columnsFrom": [
+            "profile_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.media": {
+      "name": "media",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "kind": {
+          "name": "kind",
+          "type": "media_kind",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "parent_id": {
+          "name": "parent_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "parent_kind": {
+          "name": "parent_kind",
+          "type": "media_kind",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ordinal": {
+          "name": "ordinal",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "overview": {
+          "name": "overview",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "release_date": {
+          "name": "release_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "runtime_minutes": {
+          "name": "runtime_minutes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "media_parent_id_parent_kind_media_id_kind_fk": {
+          "name": "media_parent_id_parent_kind_media_id_kind_fk",
+          "tableFrom": "media",
+          "tableTo": "media",
+          "columnsFrom": [
+            "parent_id",
+            "parent_kind"
+          ],
+          "columnsTo": [
+            "id",
+            "kind"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "media_id_kind_key": {
+          "name": "media_id_kind_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "kind"
+          ]
+        },
+        "media_parent_ordinal_key": {
+          "name": "media_parent_ordinal_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "parent_id",
+            "ordinal"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "media_hierarchy": {
+          "name": "media_hierarchy",
+          "value": "\n    (\"media\".\"kind\" IN ('movie', 'series') AND \"media\".\"parent_id\" IS NULL\n      AND \"media\".\"parent_kind\" IS NULL AND \"media\".\"ordinal\" IS NULL)\n    OR (\"media\".\"kind\" = 'season' AND \"media\".\"parent_id\" IS NOT NULL\n      AND \"media\".\"parent_kind\" IS NOT NULL AND \"media\".\"parent_kind\" = 'series'\n      AND \"media\".\"ordinal\" IS NOT NULL AND \"media\".\"ordinal\" >= 0)\n    OR (\"media\".\"kind\" = 'episode' AND \"media\".\"parent_id\" IS NOT NULL\n      AND \"media\".\"parent_kind\" IS NOT NULL AND \"media\".\"parent_kind\" = 'season'\n      AND \"media\".\"ordinal\" IS NOT NULL AND \"media\".\"ordinal\" >= 1)\n  "
+        },
+        "media_runtime_positive": {
+          "name": "media_runtime_positive",
+          "value": "\"media\".\"runtime_minutes\" > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.media_embeddings": {
+      "name": "media_embeddings",
+      "schema": "",
+      "columns": {
+        "media_id": {
+          "name": "media_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "model_revision": {
+          "name": "model_revision",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_text": {
+          "name": "source_text",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "embedding": {
+          "name": "embedding",
+          "type": "vector(384)",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "media_embeddings_cosine": {
+          "name": "media_embeddings_cosine",
+          "columns": [
+            {
+              "expression": "embedding",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last",
+              "opclass": "vector_cosine_ops"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "hnsw",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "media_embeddings_media_id_media_id_fk": {
+          "name": "media_embeddings_media_id_media_id_fk",
+          "tableFrom": "media_embeddings",
+          "tableTo": "media",
+          "columnsFrom": [
+            "media_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "media_embeddings_media_id_model_revision_pk": {
+          "name": "media_embeddings_media_id_model_revision_pk",
+          "columns": [
+            "media_id",
+            "model_revision"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.media_identifiers": {
+      "name": "media_identifiers",
+      "schema": "",
+      "columns": {
+        "media_id": {
+          "name": "media_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "media_kind",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider": {
+          "name": "provider",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "external_id": {
+          "name": "external_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "media_identifiers_media_id_kind_media_id_kind_fk": {
+          "name": "media_identifiers_media_id_kind_media_id_kind_fk",
+          "tableFrom": "media_identifiers",
+          "tableTo": "media",
+          "columnsFrom": [
+            "media_id",
+            "kind"
+          ],
+          "columnsTo": [
+            "id",
+            "kind"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "media_identifier_external_key": {
+          "name": "media_identifier_external_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "provider",
+            "kind",
+            "external_id"
+          ]
+        },
+        "media_identifier_provider_key": {
+          "name": "media_identifier_provider_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "media_id",
+            "provider"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.profiles": {
+      "name": "profiles",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {
+    "public.interaction_kind": {
+      "name": "interaction_kind",
+      "schema": "public",
+      "values": [
+        "favorite_added",
+        "favorite_removed",
+        "rating_submitted",
+        "rating_updated",
+        "rating_removed",
+        "watchlist_added",
+        "watchlist_removed",
+        "watch_started",
+        "watch_completed",
+        "rewatch_started",
+        "rewatch_completed",
+        "not_interested",
+        "interest_restored",
+        "item_hidden",
+        "item_unhidden",
+        "recommendation_impression",
+        "recommendation_opened",
+        "rewatch_intent_submitted",
+        "rewatch_intent_removed",
+        "interaction_reverted",
+        "liked",
+        "like_removed",
+        "would_recommend",
+        "recommendation_intent_removed",
+        "watch_abandoned"
+      ]
+    },
+    "public.media_kind": {
+      "name": "media_kind",
+      "schema": "public",
+      "values": [
+        "movie",
+        "series",
+        "season",
+        "episode"
+      ]
+    }
+  },
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

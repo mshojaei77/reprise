@@ -1,0 +1,10 @@
+.git
+.env*
+.next
+node_modules
+recommender
+services
+benchmarks
+docs
+data
+*.tsbuildinfo

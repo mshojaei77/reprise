@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" role="img" aria-label="No backdrop">
+  <rect width="1280" height="720" fill="#191714"/>
+  <rect x="44" y="44" width="1192" height="632" rx="22" fill="#211e19" stroke="#64503a" stroke-width="4"/>
+  <path d="M555 222h170v170H555zM555 430h170v10H555z" fill="none" stroke="#e7bb80" stroke-width="10" opacity=".8"/>
+  <text x="640" y="525" fill="#f2e8da" font-family="Georgia,serif" font-size="46" text-anchor="middle">No backdrop</text>
+</svg>

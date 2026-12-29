@@ -1,0 +1,104 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798409840041,
+      "tag": "0000_interaction-ledger",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798409894296,
+      "tag": "0001_interaction-projection",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798411519951,
+      "tag": "0002_enable-vector",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798411554475,
+      "tag": "0003_local-accounts-and-embeddings",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798411923373,
+      "tag": "0004_multi-signal-projection",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798419420871,
+      "tag": "0005_ordinary_rockslide",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798420610391,
+      "tag": "0006_friendly_inhumans",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798422064008,
+      "tag": "0007_imdb_personal_ratings_and_provider_cache",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798423061052,
+      "tag": "0008_constrain_provider_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798438603834,
+      "tag": "0009_personal_history_import_decision",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798439237092,
+      "tag": "0010_big_enchantress",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798456888829,
+      "tag": "0011_taste_preferences",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798459636565,
+      "tag": "0012_wise_mastermind",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798508422624,
+      "tag": "0013_messy_lockheed",
+      "breakpoints": true
+    }
+  ]
+}

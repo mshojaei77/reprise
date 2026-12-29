@@ -1,0 +1,6 @@
+ALTER TABLE "media_provider_metadata" ADD CONSTRAINT "media_provider_metadata_provider_not_empty" CHECK (length(trim("media_provider_metadata"."provider")) > 0);--> statement-breakpoint
+ALTER TABLE "media_provider_metadata" ADD CONSTRAINT "media_provider_metadata_status" CHECK ("media_provider_metadata"."status" IN ('pending', 'complete', 'partial', 'not_found', 'error'));--> statement-breakpoint
+ALTER TABLE "media_provider_metadata" ADD CONSTRAINT "media_provider_metadata_attempts_nonnegative" CHECK ("media_provider_metadata"."attempt_count" >= 0);--> statement-breakpoint
+ALTER TABLE "personal_rating_imports" ADD CONSTRAINT "personal_rating_imports_provider_not_empty" CHECK (length(trim("personal_rating_imports"."provider")) > 0);--> statement-breakpoint
+ALTER TABLE "personal_rating_imports" ADD CONSTRAINT "personal_rating_imports_external_id_not_empty" CHECK (length(trim("personal_rating_imports"."external_id")) > 0);--> statement-breakpoint
+ALTER TABLE "personal_rating_imports" ADD CONSTRAINT "personal_rating_imports_status" CHECK ("personal_rating_imports"."status" IN ('imported', 'manual_rating_preserved', 'identity_conflict'));
