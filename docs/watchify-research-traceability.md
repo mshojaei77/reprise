@@ -6,15 +6,15 @@ Internal checklist for the attached Spotify-inspired specification. Statuses dis
 |---|---|---|---|---|
 | P0-01 | P0 | Editable Cinema DNA and clear taste exclusions | Implemented | Event-ledger exclusion keeps ratings/history intact and filters excluded items from taste/story/creator learning; migration 0017, projection tests and read-only browser control check. |
 | P0-02 | P0 | Optional feature-level rating feedback | Implemented | User-selected genres/themes/creators are validated against title metadata and persist as explicit interests; pure mapping tests pass. No real profile mutation was used for browser testing. |
-| P0-03 | P0 | Persistent, personalized Cinema Mixes | Partial | Mix covers derive from story interests; add stable snapshots, prompts, pin/freeze and scoped feedback. |
+| P0-03 | P0 | Persistent, personalized Cinema Mixes | Partial | Supported story interests now create persistent, weekly-refreshable mix identities with real representative artwork and pin/freeze/archive controls; scoped per-mix feedback and snapshots still need live validation. |
 | P0-04 | P0 | Weekly discovery controls and stable refresh | Partial | Discover uses the production recommendation snapshot; add collection state and controls. |
 | P0-05 | P0 | Snooze, skip, hide, not-interested and more/less feedback remain distinct | Partial | Skip is view-local; 30-day snooze and more/less signals persist separately from ratings; mix-scoped hide needs stable mix identity. |
-| P0-06 | P0 | Smart Order and Smart Watchlists | Open | Watchlist is currently a filtered personal list; add persisted, editable structured specifications and safe ordering. |
+| P0-06 | P0 | Smart Order and Smart Watchlists | Partial | Watchlist now has taste-ranked Smart Order, saved structured prompts, refresh/freeze/pin/archive and a production-ranked snapshot; Smart Enhance suggestions stay separate until accepted. Free-form semantic interpretation and live browser mutation checks remain. |
 | P0-07 | P0 | Personalized Home modules and module ordering | Partial | Home shows production recommendations, mixes and rewatch; session filters now alter the recommendation slice, while module ordering remains fixed. |
 | P0-08 | P0 | Long-term, temporary and aspirational user intent | Partial | Home session intent is URL-scoped and does not change saved Cinema DNA; aspirational preference lifecycle remains open. |
 | P0-09 | P0 | Multi-interest, evidence-backed retrieval and calibrated relevant diversity | Partial | Existing snapshot ranker, explanations and diversity remain; extend with new feedback and quality checks. |
 | P0-10 | P0 | Exposure and subsequent-outcome tracking | Partial | Event types exist, but visible impressions/positions/outcomes need a bounded consumer path. |
-| P1-01 | P1 | Smart Order and Enhance for saved collections | Open | Keep suggestions separate from manually saved collection membership. |
+| P1-01 | P1 | Smart Order and Enhance for saved collections | Partial | Watchlist has taste-ranked Smart Order; manual collection details can request context-grounded suggestions and add them only after explicit acceptance. |
 | P1-02 | P1 | Textual Cinema DNA grounded in numerical evidence | Partial | Current summary is short; add evidence-linked editable statements, no fabricated claims. |
 | P1-03 | P1 | Cinema Radio from titles, people, studios, franchises, themes and interests | Partial | Title-seeded Discover view exists; broaden verified seeds and similarity modes. |
 | P1-04 | P1 | Weekly Discoveries with persistent state | Partial | Uses the production recommender; add stable collection identity and controls. |

@@ -64,7 +64,8 @@ export default async function Discover({ searchParams }: { searchParams: Promise
         })}
     </nav>}
     <Suspense key={JSON.stringify(params)} fallback={<div className="cinema-skeleton hero-skeleton" role="status" aria-label="Loading titles" />}>
-      {filtered ? <Results params={params} query={query} /> : <Explore profile={profile} view={view} seed={param(params, 'seed')} />}
+      {filtered ? <Results params={params} query={query} /> : <Explore profile={profile} view={view}
+        seed={param(params, 'seed')} archived={param(params, 'archived') === '1'} />}
     </Suspense>
   </main>;
 }
@@ -97,8 +98,8 @@ async function Results({ params, query }: { params: Params; query: string }) {
   </section>;
 }
 
-async function Explore({ profile, view, seed }: { profile?: string; view: string; seed: string }) {
-  if (view === 'mixes') return <MixCovers profile={profile ?? ''} />;
+async function Explore({ profile, view, seed, archived }: { profile?: string; view: string; seed: string; archived: boolean }) {
+  if (view === 'mixes') return <MixCovers profile={profile ?? ''} limit={12} includeArchived={archived} />;
   if (view === 'weekly') return <RecommendationView profile={profile} title="Weekly Discoveries" />;
   if (view === 'premieres') return <PremiereRadar profile={profile} />;
   if (view === 'creators') return <CreatorDiscovery profile={profile} />;

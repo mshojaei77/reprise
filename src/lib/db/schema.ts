@@ -333,7 +333,41 @@ export const collections = pgTable('collections', {
   id: uuid('id').primaryKey().defaultRandom(),
   profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
   name: text('name').notNull(),
-}, (table) => [index('collections_profile').on(table.profileId)]);
+  collectionType: text('collection_type').$type<'manual' | 'smart' | 'mix'>().notNull().default('manual'),
+  smartPrompt: text('smart_prompt'),
+  smartSpec: jsonb('smart_spec').$type<SmartCollectionSpec | null>(),
+  refreshPolicy: text('refresh_policy').$type<'manual' | 'daily' | 'weekly'>().notNull().default('manual'),
+  frozen: boolean('frozen').notNull().default(false),
+  pinned: boolean('pinned').notNull().default(false),
+  archived: boolean('archived').notNull().default(false),
+  lastRefreshedAt: timestamp('last_refreshed_at', { withTimezone: true }),
+}, (table) => [
+  index('collections_profile').on(table.profileId),
+  index('collections_profile_type').on(table.profileId, table.collectionType),
+  check('collections_type', sql`${table.collectionType} IN ('manual', 'smart', 'mix')`),
+  check('collections_refresh_policy', sql`${table.refreshPolicy} IN ('manual', 'daily', 'weekly')`),
+  check('collections_smart_prompt_length', sql`${table.smartPrompt} IS NULL OR length(trim(${table.smartPrompt})) BETWEEN 1 AND 400`),
+  check('collections_smart_definition', sql`
+    (${table.collectionType} = 'manual' AND ${table.smartPrompt} IS NULL AND ${table.smartSpec} IS NULL)
+    OR (${table.collectionType} IN ('smart', 'mix') AND ${table.smartPrompt} IS NOT NULL AND ${table.smartSpec} IS NOT NULL)
+  `),
+]);
+
+export type SmartCollectionSpec = {
+  version: 1;
+  mode: 'smart' | 'story-mix';
+  kind: '' | 'movie' | 'series' | 'anime';
+  genres: string[];
+  moods: string[];
+  themes: string[];
+  storyIds: string[];
+  minutes: number | null;
+  beforeYear: number | null;
+  afterYear: number | null;
+  seedMediaId: string | null;
+  coverMediaId: string | null;
+  unseen: boolean;
+};
 
 export const collectionItems = pgTable('collection_items', {
   collectionId: uuid('collection_id').notNull().references(() => collections.id, { onDelete: 'cascade' }),

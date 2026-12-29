@@ -134,6 +134,20 @@
       "when": 1798566513216,
       "tag": "0018_messy_sentinels",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798568227621,
+      "tag": "0019_rapid_clea",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798569568910,
+      "tag": "0020_mixed_banshee",
+      "breakpoints": true
     }
   ]
 }

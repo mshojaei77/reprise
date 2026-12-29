@@ -7,6 +7,9 @@ import { catalogFacets, pageNumber, param, type Params } from '@/lib/cinema/cata
 import { changeCollection } from '@/lib/cinema/actions';
 import { library, libraryTabs, type LibraryTab } from '@/lib/cinema/personal';
 import { activeProfile } from '@/lib/local-session';
+import { scoreTasteCandidate } from '@/lib/cinema/taste-model';
+import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
+import { SmartWatchlistsPanel } from '@/components/cinema/smart-watchlists';
 
 export async function Library({ params, queue = false }: { params: Params; queue?: boolean }) {
   const profile = await activeProfile();
@@ -15,6 +18,12 @@ export async function Library({ params, queue = false }: { params: Params; queue
   const tab = queue ? 'watchlist' : Object.hasOwn(libraryTabs, requested) ? requested as LibraryTab : 'all';
   const [results, facets] = await Promise.all([library(profile, tab, params), catalogFacets()]);
   const { rows, counts } = results;
+  const smartOrder = queue && param(params, 'sort') === 'smart' && profile ? await tasteSnapshot(profile) : null;
+  const visibleRows = smartOrder ? [...rows].sort((a, b) => {
+    const left = scoreTasteCandidate(smartOrder.taste, { ...a.title, mediaId: a.title.id }, smartOrder.preferences).score;
+    const right = scoreTasteCandidate(smartOrder.taste, { ...b.title, mediaId: b.title.id }, smartOrder.preferences).score;
+    return right - left || a.title.title.localeCompare(b.title.title);
+  }) : rows;
   return <main className="cinema-page">
     <div className="cinema-stack">
       <header className="page-heading"><h1>{queue ? 'Watchlist' : 'Library'}</h1>
@@ -32,6 +41,7 @@ export async function Library({ params, queue = false }: { params: Params; queue
             <Filter label="Sort" name="sort" value={param(params, 'sort')} any="Recently rated" options={[
               ['rating', 'Highest rated'], ['low', 'Lowest rated'], ['watched', 'Recently watched'],
               ['released', 'Release date'], ['title', 'Alphabetical'], ['added', 'Recently added'],
+              ...(queue ? [['smart', 'Smart Order'] as [string, string]] : []),
             ]} />
             <Link className="cinema-icon-button" aria-label="Grid view" title="Grid view" href={hrefWith(path, params, { view: '' })}><FiGrid /></Link>
             <Link className="cinema-icon-button" aria-label="List view" title="List view" href={hrefWith(path, params, { view: 'list' })}><FiList /></Link>
@@ -45,8 +55,8 @@ export async function Library({ params, queue = false }: { params: Params; queue
             <Link className="cinema-text-link" href={hrefWith(path, {}, { tab })}>Reset filters</Link>
           </div></details>
         </form>
-        {rows.length ? <div className={param(params, 'view') === 'list' ? 'cinema-list' : 'cinema-grid'}>
-          {rows.slice(0, 24).map(({ title, state }) => <MediaCard key={title.id} title={title} state={state}
+        {visibleRows.length ? <div className={param(params, 'view') === 'list' ? 'cinema-list' : 'cinema-grid'}>
+          {visibleRows.slice(0, 24).map(({ title, state }) => <MediaCard key={title.id} title={title} state={state}
             context={queue ? 'watchlist' : 'library'} />)}</div> : <Empty><p>{queue ? 'Save a title to keep it here.' : 'No titles match these filters.'}</p>
           <Link className="cinema-text-link" href="/discover">Discover titles</Link></Empty>}
         <Pagination path={path} params={params} page={pageNumber(params)} more={rows.length > 24} />
@@ -62,5 +72,6 @@ export async function Library({ params, queue = false }: { params: Params; queue
       <div className="cinema-row"><Link className="cinema-text-link" href="/settings#data">Import and export</Link>
         <Link className="cinema-text-link" href="/quick-add?mode=history">Review imported history</Link></div>
     </aside>}
+    {profile && queue && <SmartWatchlistsPanel profile={profile} />}
   </main>;
 }

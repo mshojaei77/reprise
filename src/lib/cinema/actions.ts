@@ -15,7 +15,9 @@ import { activeProfile } from '@/lib/local-session';
 import { normalizeArtworkSource } from '@/lib/media/artwork-source';
 import { requestRecommendationRefresh } from './discovery';
 import { titleFeatureFeedbackOptions } from './feature-feedback';
-import { effectiveEvent, UUID, viewingKinds } from './catalog';
+import { catalogFacets, effectiveEvent, UUID, viewingKinds } from './catalog';
+import { parseSmartWatchlistPrompt } from './smart-watchlist-parser';
+import { refreshSmartWatchlist, resolveSmartWatchlistSeed } from './smart-watchlists';
 import {
   historyConfirmations, historyDecisionChanges, historyUndoItems, type HistoryImportDecision,
 } from './history-import-state';
@@ -596,6 +598,9 @@ export async function changeCollection(_: Feedback, form: FormData): Promise<Fee
       const owned = and(eq(collections.id, id), eq(collections.profileId, profile));
       const [collection] = await tx.select().from(collections).where(owned).for('update');
       if (!collection) throw new Error('Collection unavailable');
+      if (collection.collectionType !== 'manual' && ['add', 'remove', 'up', 'down'].includes(operation)) {
+        throw new Error('Generated collection membership is controlled by its saved specification');
+      }
       const item = and(eq(collectionItems.collectionId, id), eq(collectionItems.mediaId, mediaId));
       switch (operation) {
         case 'rename': await tx.update(collections).set({ name }).where(owned); break;
@@ -630,6 +635,123 @@ export async function changeCollection(_: Feedback, form: FormData): Promise<Fee
   } catch {
     return { message: 'Could not update that collection.', error: true };
   }
+}
+
+export async function createSmartWatchlist(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const name = field(form, 'name');
+  const prompt = field(form, 'prompt');
+  const refreshPolicy = field(form, 'refreshPolicy');
+  if (!profile || !db) return { message: 'Sign in to save a Smart Watchlist.', error: true };
+  if (!name || name.length > 100 || prompt.length < 5 || prompt.length > 400 ||
+      !['manual', 'daily', 'weekly'].includes(refreshPolicy)) {
+    return { message: 'Add a name, a supported request, and a refresh schedule.', error: true };
+  }
+  try {
+    const [facets, seedMediaId] = await Promise.all([catalogFacets(), resolveSmartWatchlistSeed(prompt)]);
+    const spec = parseSmartWatchlistPrompt(prompt, facets, seedMediaId);
+    if (!spec) return { message: 'Add a local format, catalog genre/theme, runtime, year, or a quoted related title.', error: true };
+    const [created] = await db.insert(collections).values({
+      profileId: profile, name, collectionType: 'smart', smartPrompt: prompt, smartSpec: spec,
+      refreshPolicy: refreshPolicy as 'manual' | 'daily' | 'weekly', frozen: false,
+    }).returning({ id: collections.id });
+    const count = await refreshSmartWatchlist(profile, created.id, true).catch(() => 0);
+    revalidatePath('/', 'layout');
+    return { message: count ? `Smart Watchlist saved with ${count} recommendations.` : 'Smart Watchlist saved. No current recommendations match yet.' };
+  } catch {
+    return { message: 'Could not save this Smart Watchlist.', error: true };
+  }
+}
+
+export async function updateSmartWatchlist(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const id = field(form, 'id');
+  const name = field(form, 'name');
+  const prompt = field(form, 'prompt');
+  const refreshPolicy = field(form, 'refreshPolicy');
+  if (!profile || !db || !UUID.test(id) || !name || name.length > 100 || prompt.length < 5 || prompt.length > 400 ||
+      !['manual', 'daily', 'weekly'].includes(refreshPolicy)) {
+    return { message: 'Check the Smart Watchlist name, request, and schedule.', error: true };
+  }
+  try {
+    const [facets, seedMediaId] = await Promise.all([catalogFacets(), resolveSmartWatchlistSeed(prompt)]);
+    const spec = parseSmartWatchlistPrompt(prompt, facets, seedMediaId);
+    if (!spec) return { message: 'Add a local format, catalog genre/theme, runtime, year, or a quoted related title.', error: true };
+    const [updated] = await db.update(collections).set({
+      name, smartPrompt: prompt, smartSpec: spec, refreshPolicy: refreshPolicy as 'manual' | 'daily' | 'weekly',
+      lastRefreshedAt: null,
+    }).where(and(eq(collections.id, id), eq(collections.profileId, profile), eq(collections.collectionType, 'smart')))
+      .returning({ id: collections.id });
+    if (!updated) return { message: 'That Smart Watchlist is unavailable.', error: true };
+    const count = await refreshSmartWatchlist(profile, id, true).catch(() => 0);
+    revalidatePath('/', 'layout');
+    return { message: count ? `Specification saved; ${count} recommendations match.` : 'Specification saved. No current recommendations match yet.' };
+  } catch {
+    return { message: 'Could not update this Smart Watchlist.', error: true };
+  }
+}
+
+export async function refreshSmartWatchlistNow(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const id = field(form, 'id');
+  if (!profile || !getDatabase() || !UUID.test(id)) return { message: 'Smart Watchlist unavailable.', error: true };
+  try {
+    const count = await refreshSmartWatchlist(profile, id, true);
+    revalidatePath('/', 'layout');
+    return { message: `${count} recommendations match this specification.` };
+  } catch {
+    return { message: 'Could not refresh this Smart Watchlist.', error: true };
+  }
+}
+
+export async function setSmartWatchlistFrozen(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const id = field(form, 'id');
+  const frozen = field(form, 'frozen');
+  if (!profile || !db || !UUID.test(id) || !['true', 'false'].includes(frozen)) {
+    return { message: 'Smart Watchlist unavailable.', error: true };
+  }
+  const [updated] = await db.update(collections).set({ frozen: frozen === 'true' })
+    .where(and(eq(collections.id, id), eq(collections.profileId, profile), inArray(collections.collectionType, ['smart', 'mix'])))
+    .returning({ id: collections.id });
+  if (!updated) return { message: 'Smart Watchlist unavailable.', error: true };
+  revalidatePath('/', 'layout');
+  return { message: frozen === 'true' ? 'Smart Watchlist frozen.' : 'Automatic refresh resumed.' };
+}
+
+export async function setGeneratedCollectionPinned(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const id = field(form, 'id');
+  const pinned = field(form, 'pinned');
+  if (!profile || !db || !UUID.test(id) || !['true', 'false'].includes(pinned)) {
+    return { message: 'Generated collection unavailable.', error: true };
+  }
+  const [updated] = await db.update(collections).set({ pinned: pinned === 'true' })
+    .where(and(eq(collections.id, id), eq(collections.profileId, profile), inArray(collections.collectionType, ['smart', 'mix'])))
+    .returning({ id: collections.id });
+  if (!updated) return { message: 'Generated collection unavailable.', error: true };
+  revalidatePath('/', 'layout');
+  return { message: pinned === 'true' ? 'Collection pinned below navigation.' : 'Collection unpinned.' };
+}
+
+export async function setGeneratedCollectionArchived(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const id = field(form, 'id');
+  const archived = field(form, 'archived');
+  if (!profile || !db || !UUID.test(id) || !['true', 'false'].includes(archived)) {
+    return { message: 'Generated collection unavailable.', error: true };
+  }
+  const [updated] = await db.update(collections).set({ archived: archived === 'true' })
+    .where(and(eq(collections.id, id), eq(collections.profileId, profile), inArray(collections.collectionType, ['smart', 'mix'])))
+    .returning({ id: collections.id });
+  if (!updated) return { message: 'Generated collection unavailable.', error: true };
+  revalidatePath('/', 'layout');
+  return { message: archived === 'true' ? 'Collection archived.' : 'Collection restored.' };
 }
 
 export async function saveArtworkSelection(_: Feedback, form: FormData): Promise<Feedback> {

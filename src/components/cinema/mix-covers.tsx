@@ -1,21 +1,24 @@
 import Link from 'next/link';
 import { SafeImage } from '@/components/cinema/safe-image';
-import { titlesById } from '@/lib/cinema/catalog';
-import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
+import { artwork } from '@/lib/cinema/catalog';
+import { personalizedMixesForProfile } from '@/lib/cinema/smart-watchlists';
 
-export async function MixCovers({ profile }: { profile: string }) {
+export async function MixCovers({ profile, limit = 3, includeArchived = false }: { profile: string; limit?: number; includeArchived?: boolean }) {
   if (!profile) return <p>Sign in to build Cinema Mixes from your taste profile.</p>;
-  const { storyInterests } = await tasteSnapshot(profile);
-  const mixes = storyInterests.filter(item => item.independentSupport >= 2).slice(0, 3);
-  const titles = await titlesById(mixes.map(item => item.representativeMediaId));
-  return <section><div className="section-head"><h2>Cinema Mixes</h2><Link href="/discover?view=mixes">Explore mixes</Link></div>
-    <div className="mix-covers">{mixes.map(item => {
-      const title = titles.get(item.representativeMediaId);
-      const source = title?.backdropUrl ?? title?.posterUrl ?? item.representativeArtwork;
-      return <Link key={item.canonicalThemeId} href={'/discover?view=mixes&theme=' + encodeURIComponent(item.canonicalThemeId)}>
+  const mixes = (await personalizedMixesForProfile(profile, includeArchived))
+    .filter(mix => Boolean(mix.archived) === includeArchived).slice(0, limit);
+  if (!mixes.length) return <section><div className="section-head"><h2>Cinema Mixes</h2></div>
+    <p>{includeArchived ? 'No archived mixes.' : 'Story mixes appear after Watchify finds recurring interests across your rated titles.'}</p></section>;
+  return <section><div className="section-head"><h2>{includeArchived ? 'Archived Cinema Mixes' : 'Cinema Mixes'}</h2>
+    <Link href={includeArchived ? '/discover?view=mixes' : '/discover?view=mixes&archived=1'}>{includeArchived ? 'Active mixes' : 'Archived mixes'}</Link></div>
+    <div className="mix-covers">{await Promise.all(mixes.map(async mix => {
+      const title = mix.coverTitle;
+      const backdrop = title ? await artwork(title.id, true) ?? title.backdropUrl : null;
+      const source = backdrop ?? (title ? await artwork(title.id) ?? title.posterUrl : null);
+      return <Link key={mix.id} href={`/library/collections/${mix.id}`}>
         {source && <SafeImage src={source} alt="" fill sizes="(max-width: 700px) 65vw, 26vw"
-          assetType={title?.backdropUrl ? 'backdrop' : 'poster'} mediaId={title?.id} />}
-        <strong>{item.displayLabel}</strong></Link>;
-    })}</div>
+          assetType={backdrop ? 'backdrop' : 'poster'} mediaId={title?.id} />}
+        <strong>{mix.name}</strong><small>{mix.smartPrompt}</small></Link>;
+    }))}</div>
   </section>;
 }

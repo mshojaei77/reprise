@@ -29,8 +29,11 @@ export async function collectionList(profile?: string) {
     id: collections.id, name: collections.name, count: sql<number>`count(${collectionItems.mediaId})::int`,
     cover: sql<string | null>`(array_agg(${collectionItems.mediaId} ORDER BY ${collectionItems.position}))[1]`,
   }).from(collections).leftJoin(collectionItems, eq(collections.id, collectionItems.collectionId))
-    .where(eq(collections.profileId, profile)).groupBy(collections.id)
-    .orderBy(asc(collections.name), collections.id) : [];
+    .where(and(eq(collections.profileId, profile), eq(collections.archived, false), or(
+      eq(collections.collectionType, 'manual'), eq(collections.collectionType, 'smart'),
+      and(eq(collections.collectionType, 'mix'), eq(collections.pinned, true)),
+    ))).groupBy(collections.id)
+    .orderBy(desc(collections.pinned), asc(collections.name), collections.id) : [];
 }
 
 export async function historyImport(profile: string | undefined, params: Params, deck = false) {
