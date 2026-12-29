@@ -125,7 +125,7 @@ export function QuickDeck({ cards, history, next }: { cards: DeckTitle[]; histor
         </div>
       </div>
       <div className="quick-title" aria-live="polite">
-        <h2><Link href={`/catalog/${card.id}`}>{card.title}</Link></h2>
+        <h2><Link href={`/catalog/${card.id}`} prefetch={false}>{card.title}</Link></h2>
         <p>{[card.year, card.type, card.rating && `${card.rating}/10`].filter(Boolean).join(' · ')}</p>
       </div>
     </> : <div className="quick-title"><h2>{reviews.length ? 'You’re all caught up' : 'No titles ready to review'}</h2>

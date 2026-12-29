@@ -30,8 +30,9 @@ export async function CollectionEnhancements({ profile, collectionId }: { profil
   }).slice(0, 6);
   return <section className="cinema-stack">
     <div className="section-head"><h2>Smart Enhance</h2><p>Suggestions stay separate until you add one.</p></div>
-    {suggestions.length ? <div className="cinema-grid">{suggestions.map(({ title, reason }) => <article className="cinema-stack" key={title.id}>
-      <MediaCard title={title} reason={reason} showFeedback={false} />
+    {suggestions.length ? <div className="cinema-grid">{suggestions.map(({ title, reason }, position) => <article className="cinema-stack" key={title.id}>
+      <MediaCard title={title} reason={reason} context="discovery" exposureSurface={`collection_enhance:${collectionId}`}
+        recommendationSource="collection_enhancement" position={position} />
       <ActionForm action={changeCollection} label="Add to this collection" inline>
         <input type="hidden" name="id" value={collectionId} />
         <input type="hidden" name="mediaId" value={title.id} />

@@ -77,12 +77,29 @@ function SafeImageInstance({
   }
 
   const imageSrc = (state === 'fallback' ? fallbackCandidates[fallbackIndex] : resolvedSource) as ImageSource;
+  const loader: NonNullable<ImageProps['loader']> = ({ src: source, width }) =>
+    localArtworkDeliveryUrl(source, { mediaId, assetType, width, priority: queuePriority }) ?? source;
   return <Image
     {...imageProps}
     alt={imageProps.alt}
-    unoptimized={imageProps.unoptimized ?? true}
+    loader={loader}
+    fetchPriority={queuePriority === 0 ? 'high' : imageProps.fetchPriority}
+    loading={imageProps.preload || imageProps.priority ? undefined : imageProps.loading ?? (queuePriority === 0 ? 'eager' : 'lazy')}
+    unoptimized={false}
     src={imageSrc}
-    onLoad={() => {
+    onLoad={event => {
+      const image = event.currentTarget;
+      const hero = image.closest<HTMLElement>('.cinema-hero');
+      if (hero && assetType === 'backdrop' && image.currentSrc.includes('/api/assets')) {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(image, 0, 0, 1, 1);
+          const [red, green, blue] = ctx.getImageData(0, 0, 1, 1).data;
+          hero.style.setProperty('--art-tone', 'rgb(' + [red, green, blue].join(',') + ')');
+        }
+      }
       if (state === 'source' && matchingFailure?.retrying) setFailure(null);
     }}
     onError={() => {

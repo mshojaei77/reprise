@@ -15,7 +15,7 @@ export function PeopleRail({ title, role, people, compact = false }: {
       {people.slice(0, compact ? 3 : 4).map(person => {
         const href = `/discover?${role}=${encodeURIComponent(person.name)}`;
         const initials = person.name.split(/\s+/).slice(0, 2).map(part => part[0]).join('').toLocaleUpperCase('en-US');
-        return <Link className="person-card" href={href} key={person.id ?? person.name}
+        return <Link className="person-card" href={href} prefetch={false} key={person.id ?? person.name}
           data-person-id={person.id ?? undefined} title={`Discover titles with ${person.name}`}>
           <span className="person-portrait" aria-hidden="true">
             {person.portraitUrl

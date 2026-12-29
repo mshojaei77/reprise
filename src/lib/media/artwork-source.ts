@@ -3,12 +3,12 @@ const OMDB_POSTER_HOST = 'm.media-amazon.com';
 const TVMAZE_IMAGE_HOST = 'static.tvmaze.com';
 const FANART_IMAGE_HOST = 'assets.fanart.tv';
 const SAFE_PATH = /^\/[A-Za-z0-9._~!$&'()*+,;=@%/-]+$/;
-const MEDIA_UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 export type ArtworkDeliveryContext = {
   mediaId?: string | null;
   assetType?: 'poster' | 'backdrop' | 'portrait' | 'logo' | 'story' | 'episode' | 'unknown';
   priority?: number;
+  width?: number;
 };
 
 export function normalizeArtworkSource(source: string | null | undefined): string | null {
@@ -28,20 +28,30 @@ export function normalizeArtworkSource(source: string | null | undefined): strin
 export function localArtworkDeliveryUrl(source: string | null | undefined, context: ArtworkDeliveryContext = {}): string | null {
   if (!source) return null;
   if (/^\/api\/assets\//.test(source) || /^\/images\/[A-Za-z0-9._/-]+$/.test(source)) return source;
-  if (source.startsWith('/api/assets?')) {
-    const url = new URL(source, 'http://reprise.local');
-    if (context.mediaId && MEDIA_UUID.test(context.mediaId)) url.searchParams.set('mediaId', context.mediaId);
-    if (context.assetType) url.searchParams.set('type', context.assetType);
-    if (Number.isFinite(context.priority)) url.searchParams.set('priority', String(Math.trunc(context.priority!)));
-    return url.pathname + url.search;
-  }
-  const normalized = normalizeArtworkSource(source);
+  const upstream = source.startsWith('/api/assets?')
+    ? new URL(source, 'http://reprise.local').searchParams.get('url')
+    : source;
+  const normalized = normalizeArtworkSource(upstream);
   if (!normalized) return null;
-  const query = new URLSearchParams({ url: normalized });
-  if (context.mediaId && MEDIA_UUID.test(context.mediaId)) query.set('mediaId', context.mediaId);
-  if (context.assetType) query.set('type', context.assetType);
-  if (Number.isFinite(context.priority)) query.set('priority', String(Math.trunc(context.priority!)));
-  return `/api/assets?${query}`;
+  const type = context.assetType ?? 'poster';
+  const widths = type === 'portrait' ? [96,192,384] : type === 'backdrop' || type === 'story' ? [640,1280]
+    : type === 'episode' ? [320,640] : type === 'logo' ? [256,512] : [160,320,640];
+  const width = widths.find(bucket => bucket >= (context.width || 320)) ?? widths[widths.length-1];
+
+  return '/api/assets?' + new URLSearchParams({url:normalized,v:'2',w:String(width),type,p:context.priority === 0 ? '0' : context.priority === 2 ? '2' : '1'});
+}
+
+export function artworkVariantSource(source: string, assetType: ArtworkDeliveryContext['assetType'], width?: number): string {
+  if (!width) return source;
+  const url = new URL(source);
+  if (url.hostname === TMDB_HOST) {
+    const size = assetType === 'backdrop' || assetType === 'story' ? (width <= 780 ? 'w780' : 'w1280')
+      : assetType === 'portrait' ? (width <= 185 ? 'w185' : 'w500')
+      : assetType === 'episode' ? (width <= 320 ? 'w300' : 'w780')
+      : assetType === 'logo' ? 'w500' : width <= 185 ? 'w185' : width <= 342 ? 'w342' : 'w780';
+    url.pathname = url.pathname.replace(/^\/t\/p\/(?:w\d+|original)\//, '/t/p/' + size + '/');
+  }
+  return url.toString();
 }
 
 export function artworkContentType(bytes: Uint8Array): 'image/jpeg' | 'image/png' | 'image/webp' | null {

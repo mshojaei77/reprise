@@ -12,6 +12,7 @@ import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
 import { Panel, Shelf } from '@/components/cinema/ui';
 import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 import { TastePreferenceEditor } from '@/components/cinema/taste-preference-editor';
+import { textualTasteStatements } from '@/lib/cinema/textual-taste';
 
 export default async function Taste({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const profile = await activeProfile();
@@ -63,6 +64,7 @@ async function TastePortrait({ profile }: { profile: string }) {
     studio: 'studio', network: 'network', country: 'production country', franchise: 'franchise', character: 'character',
     animeTheme: 'anime theme', animeDemographic: 'anime demographic',
   };
+  const textualTaste = textualTasteStatements(taste, preferences);
   const groups = [
     { title: 'Stories you enjoy', categories: new Set(['story-theme', 'narrative-pattern']) },
     { title: 'Worlds you return to', categories: new Set(['setting-world']) },
@@ -112,6 +114,15 @@ async function TastePortrait({ profile }: { profile: string }) {
         {item.conflictingTitles.length > 0 && <p>Mixed experiences: {item.conflictingTitles.join(' · ')}</p>}
       </details>) : <p>Your positive feature patterns are still taking shape.</p>}
     </section>
+    <Panel title="Your taste, in words">
+      <p>These statements are derived from the same numerical profile and can be changed through your explicit preferences.</p>
+      {textualTaste.length ? textualTaste.map(statement => <details className="cinema-panel" key={statement.id}>
+        <summary>{statement.text}</summary>
+        {statement.supportingTitles.length > 0 && <p>Supporting titles: {statement.supportingTitles.join(' · ')}</p>}
+        {statement.conflictingTitles.length > 0 && <p>Mixed or lower-rated examples: {statement.conflictingTitles.join(' · ')}</p>}
+        <p className="cinema-meta">{statement.kind === 'explicit' ? 'Explicit preference' : 'Learned from saved ratings'}</p>
+      </details>) : <p>No evidence-backed taste statements are ready yet.</p>}
+    </Panel>
     <Shelf title="Movies and TV series behind your stories" items={[...titles.values()].slice(0, 12).map(title => ({
       title, state: byId.get(title.id)?.state, showFeedback: false,
     }))} />

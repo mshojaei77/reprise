@@ -70,7 +70,7 @@ export async function requestTraktRelated(
   const headers = {
     Accept: 'application/json',
     'Content-Type': 'application/json',
-    'User-Agent': 'Reprise/0.1.0',
+    'User-Agent': 'Watchify/0.1.0',
     'trakt-api-key': clientId,
     'trakt-api-version': '2',
   };

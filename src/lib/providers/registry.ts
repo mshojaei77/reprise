@@ -160,7 +160,7 @@ export const providerRegistry: ProviderDefinition[] = [
     documentationUrl: 'https://github.com/hummingbird-me/api-docs',
     termsUrl: 'https://kitsu.app/terms-of-service',
     policy: providerPolicies.kitsu.state, cachePolicy: 'No persisted data until terms and retention are verified.',
-    attribution: 'Unverified for Reprise use.',
+    attribution: 'Unverified for Watchify use.',
   },
   {
     id: 'jikan', name: 'Jikan', state: 'unavailable', requiredEnv: [],

@@ -74,15 +74,22 @@ export function status(state?: State | null) {
     state.rating !== null && `${state.rating}/10`].filter(Boolean).join(' · ');
 }
 
-export type Card = { title: Title; description?: string; reason?: string; href?: string; state?: State | null; showFeedback?: boolean; context?: CardContext };
+export type Card = {
+  title: Title; description?: string; reason?: string; href?: string; state?: State | null;
+  showFeedback?: boolean; context?: CardContext; exposureSurface?: string; recommendationSource?: string;
+  generatedCollectionId?: string; generatedCollectionType?: 'smart' | 'mix';
+};
 
-export async function MediaCard({ title, description, reason, href, state, showFeedback = true, context, wide = false }: Card & { wide?: boolean }) {
+export async function MediaCard({ title, description, reason, href, state, showFeedback = true, context,
+  exposureSurface, recommendationSource = 'personalized', generatedCollectionId, generatedCollectionType,
+  position = 0, wide = false }: Card & { wide?: boolean; position?: number }) {
   const image = (wide ? await artwork(title.id, true) : null) ?? await artwork(title.id);
   const providerImage = wide ? title.backdropUrl : title.posterUrl ?? title.backdropUrl;
   const imageIsPosterFallback = wide && !image && !title.backdropUrl && Boolean(title.posterUrl);
   const year = title.releaseDate?.slice(0, 4) ?? title.releaseYear;
   const type = mediaTypeLabel(title);
   const source = image ?? providerImage;
+  const actionContext = context ?? (state ? 'library' : 'discovery');
   const content = <>
     <Link className={`cinema-card-artwork${imageIsPosterFallback ? ' poster-fallback' : ''}`}
       href={href ?? `/catalog/${title.id}`} prefetch={false}
@@ -103,10 +110,13 @@ export async function MediaCard({ title, description, reason, href, state, showF
     </div>
   </>;
   return <article className={`cinema-card poster-card${wide ? ' landscape' : ' portrait'}`} data-tone={title.id.charCodeAt(0) % 4}>
-    {showFeedback ? <CardActions id={title.id} title={title.title} context={context ?? (state ? 'library' : 'discovery')}
+    {showFeedback ? <CardActions id={title.id} title={title.title} context={actionContext}
       watched={Boolean(state?.watchCount)} saved={Boolean(state?.watchlisted)} revisit={Boolean(state?.wantsToRewatch)}
       rating={state?.rating} tasteExcluded={state?.tasteExcluded} snoozedUntil={state?.snoozedUntil}
       featureOptions={titleFeatureFeedbackOptions(title)}
+      exposureSurface={exposureSurface ?? (actionContext === 'library' || actionContext === 'watchlist' ? undefined : 'discovery')}
+      recommendationSource={recommendationSource} generatedCollectionId={generatedCollectionId}
+      generatedCollectionType={generatedCollectionType} position={position}
       reason={reason ?? description}>{content}</CardActions> : content}
   </article>;
 }
@@ -114,8 +124,10 @@ export async function MediaCard({ title, description, reason, href, state, showF
 export function Shelf({ title, items, caption, empty, wide = false }: {
   title: string; items: Card[]; caption?: string; empty?: string; wide?: boolean;
 }) {
+  const exposureSurface = `shelf_${title.toLocaleLowerCase('en-US').replace(/[^a-z0-9]+/g, '_').slice(0, 60)}`;
   return <section><div className="section-head"><h2>{title}</h2>{caption && <p>{caption}</p>}</div>
-    {items.length ? <div className={`cinema-shelf${wide ? ' wide-shelf' : ''}`}>{items.map(item => <MediaCard key={item.title.id} {...item} wide={wide} />)}</div>
+    {items.length ? <div className={`cinema-shelf${wide ? ' wide-shelf' : ''}`}>{items.map((item, position) =>
+      <MediaCard key={item.title.id} {...item} exposureSurface={item.exposureSurface ?? exposureSurface} position={position} wide={wide} />)}</div>
       : empty && <Empty><p>{empty}</p></Empty>}
   </section>;
 }

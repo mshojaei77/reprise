@@ -15,7 +15,7 @@ import { artworkContentType as imageContentType, normalizeArtworkSource } from '
 import { collectArtworkRequests, enqueueArtworkRequests, type ArtworkRequestCandidate } from '@/lib/media/artwork-queue';
 
 const REPAIR_ID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
-const REPAIR_LIMIT = 40_000;
+const REPAIR_LIMIT = 40;
 type RepairRequest = ArtworkRequestCandidate & { priority: number; sourceMissing?: boolean; repairId?: string; force?: boolean };
 
 export async function GET(request: Request) {
@@ -95,6 +95,7 @@ export async function POST(request: Request) {
   const requests = new Map<string, RepairRequest>();
   for (const row of metadata) {
     const priority = priorityByMedia.get(row.mediaId) ?? 20;
+    if (priority > 2) continue;
     for (const item of collectArtworkRequests(row.payload, row.provider, row.mediaId)) {
       const current = requests.get(item.source);
       if (!current || priority < current.priority) {

@@ -28,7 +28,8 @@ export type ArtworkAlternatives = {
   fanartBackdropOptions?: ArtworkAlternative[];
   fanartLogoOptions?: ArtworkAlternative[];
 };
-export type Title = typeof media.$inferSelect & { posterUrl?: string | null; backdropUrl?: string | null } & ArtworkAlternatives;
+export type Title = typeof media.$inferSelect & { posterUrl?: string | null; backdropUrl?: string | null;
+  providerPayload?: Record<string, unknown> | null } & ArtworkAlternatives;
 export type State = typeof interactionState.$inferSelect;
 export type Params = Record<string, string | string[] | undefined>;
 
@@ -71,13 +72,14 @@ export function pageNumber(params: Params) {
   return Number.isInteger(number) && number > 0 && number <= 10000 ? number : 1;
 }
 
-const selectedArtworkForProfile = cache(async (profileId: string, mediaId: string, assetType: 'poster' | 'backdrop' | 'logo') => {
+const choices = cache(async (profileId:string) => {
   const db = getDatabase();
-  const [selection] = db ? await db.select({ sourceUrl: artworkSelections.sourceUrl }).from(artworkSelections).where(and(
-    eq(artworkSelections.profileId, profileId), eq(artworkSelections.mediaId, mediaId),
-    eq(artworkSelections.assetType, assetType),
-  )).limit(1) : [];
-  return selection ? localArtworkDeliveryUrl(selection.sourceUrl, { mediaId, assetType, priority: 0 }) : null;
+  const rows = db ? await db.select().from(artworkSelections).where(eq(artworkSelections.profileId,profileId)) : [];
+  return new Map(rows.map(row=>[row.mediaId+':'+row.assetType,row.sourceUrl]));
+});
+const selectedArtworkForProfile = cache(async (profileId: string, mediaId: string, assetType: 'poster' | 'backdrop' | 'logo') => {
+  const source = (await choices(profileId)).get(mediaId+':'+assetType);
+  return source ? localArtworkDeliveryUrl(source,{mediaId,assetType,priority:0}) : null;
 });
 
 export async function artwork(id: string, backdrop = false) {
@@ -120,14 +122,15 @@ export async function titlesById(ids: string[]) {
     title: media,
     posterUrl: sql<string | null>`${mediaProviderMetadata.payload}->>'posterUrl'`,
     backdropUrl: sql<string | null>`${mediaProviderMetadata.payload}->>'backdropUrl'`,
+    providerPayload: mediaProviderMetadata.payload,
     omdbPosterUrl: sql<string | null>`(SELECT omdb_meta.payload->>'posterUrl' FROM media_provider_metadata omdb_meta
       WHERE omdb_meta.media_id = ${media.id} AND omdb_meta.provider = 'omdb' LIMIT 1)`,
   }).from(media).leftJoin(mediaProviderMetadata, and(
     eq(mediaProviderMetadata.mediaId, media.id),
     eq(mediaProviderMetadata.provider, 'tmdb'),
   )).where(inArray(media.id, validIds)) : [];
-  const enriched = await attachArtworkAlternatives(items.map(({ title, posterUrl, backdropUrl, omdbPosterUrl }) =>
-    ({ ...title, posterUrl, backdropUrl, omdbPosterUrl })));
+  const enriched = await attachArtworkAlternatives(items.map(({ title, posterUrl, backdropUrl, omdbPosterUrl, providerPayload }) =>
+    ({ ...title, posterUrl, backdropUrl, omdbPosterUrl, providerPayload })));
   return new Map(enriched.map(title => [title.id, title]));
 }
 
@@ -144,6 +147,31 @@ export function titleFilters(params: Params, query = '') {
     const value = param(params, key);
     if (value) conditions.push(sql`${value} = ANY(${column})`);
   }
+  const writer = param(params, 'writer', 120);
+  if (writer) conditions.push(sql`EXISTS (
+    SELECT 1 FROM media_provider_metadata provider_meta
+    CROSS JOIN LATERAL jsonb_array_elements(CASE
+      WHEN jsonb_typeof(provider_meta.payload->'crewCredits') = 'array' THEN provider_meta.payload->'crewCredits'
+      ELSE '[]'::jsonb END) AS credit(value)
+    WHERE provider_meta.media_id = ${media.id} AND provider_meta.provider = 'tmdb'
+      AND lower(credit.value->>'name') = lower(${writer})
+      AND coalesce(credit.value->>'job', '') ~* '(writer|screenplay|story)'
+  )`);
+  const studio = param(params, 'studio', 120);
+  if (studio) conditions.push(sql`EXISTS (
+    SELECT 1 FROM media_provider_metadata provider_meta
+    CROSS JOIN LATERAL jsonb_array_elements(CASE
+      WHEN jsonb_typeof(provider_meta.payload->'productionCompanies') = 'array' THEN provider_meta.payload->'productionCompanies'
+      ELSE '[]'::jsonb END) AS company(value)
+    WHERE provider_meta.media_id = ${media.id} AND provider_meta.provider = 'tmdb'
+      AND lower(company.value->>'name') = lower(${studio})
+  )`);
+  const collection = param(params, 'collection', 80);
+  if (collection) conditions.push(sql`EXISTS (
+    SELECT 1 FROM media_provider_metadata provider_meta
+    WHERE provider_meta.media_id = ${media.id} AND provider_meta.provider = 'tmdb'
+      AND provider_meta.payload->'collection'->>'id' = ${collection}
+  )`);
   const story = param(params, 'story');
   const storyTerms = storyThemePatterns(story);
   if (storyTerms.length) conditions.push(sql`EXISTS (

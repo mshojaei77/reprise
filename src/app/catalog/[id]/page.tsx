@@ -21,6 +21,9 @@ import { parseWatchmodeAvailability } from '@/lib/providers/watchmode';
 import { normalizeArtworkSource } from '@/lib/media/artwork-source';
 import { artworkFallbackSources, rankProviderFieldObservations, resolveProviderField } from '@/lib/providers/resolve-field';
 import { titleFeatureFeedbackOptions } from '@/lib/cinema/feature-feedback';
+import { FilmDNA } from '@/components/cinema/filmdna';
+import { followedCreators } from '@/lib/cinema/creators';
+import { PanelResizeHandle } from '@/components/cinema/panel-resize-handle';
 
 export const dynamic = 'force-dynamic';
 
@@ -50,6 +53,7 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
       WHERE watchmode_meta.media_id = ${media.id} AND watchmode_meta.provider = 'watchmode' LIMIT 1)`,
     watchmodeStatus: sql<string | null>`(SELECT watchmode_meta.status FROM media_provider_metadata watchmode_meta
       WHERE watchmode_meta.media_id = ${media.id} AND watchmode_meta.provider = 'watchmode' LIMIT 1)`,
+    tmdbPayload: mediaProviderMetadata.payload,
   }).from(media).leftJoin(mediaProviderMetadata, and(
     eq(mediaProviderMetadata.mediaId, media.id),
     eq(mediaProviderMetadata.provider, 'tmdb'),
@@ -158,7 +162,7 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
   const imdbVotes = title.imdbVotesSnapshot ?? (typeof omdb.imdbVotes === 'number' ? omdb.imdbVotes : null);
   const metascore = typeof omdb.metascore === 'number' ? omdb.metascore : null;
   const awards = typeof omdb.awards === 'string' && !/^n\/?a$/i.test(omdb.awards.trim()) ? omdb.awards.trim() : null;
-  const lists = await collectionList(profile);
+  const [follows, lists] = profile ? await Promise.all([followedCreators(profile), collectionList(profile)]) : [[], []];
 
   return (
     <main className="cinema-page">
@@ -185,17 +189,15 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
         {profile && <Panel title="Your activity"><Tracking mediaId={title.id} /></Panel>}
         <div id="similar"><SemanticNeighbors mediaId={title.id} /></div>
       </div>
-      <aside className="cinema-stack">
+      <aside className="cinema-stack title-inspector">
+        <PanelResizeHandle selector=".cinema-split" property="--inspector-width" storageKey="watchify.title-inspector.width"
+          label="Resize title inspector" initialWidth={350} minWidth={260} maxWidth={560} direction={-1} className="inspector-resize-handle" />
         <Panel title="Title details">
           {title.releaseDate && <p>Released {title.releaseDate}</p>}
           {title.language && <p>Language: {title.language}</p>}
           <Link className="cinema-button" href={'/discover?view=radio&seed=' + encodeURIComponent(id)} prefetch={false}>Start Cinema Radio</Link>
-          {title.directors?.length ? <p>Directed by {title.directors.map(name => <Link className="cinema-text-link" key={name}
-            href={'/discover?view=creators&director=' + encodeURIComponent(name)} prefetch={false}>{name} </Link>)}</p> : null}
-          {title.actors?.length ? <p>Cast: {title.actors.map(name => <Link className="cinema-text-link" key={name}
-            href={'/discover?view=creators&actor=' + encodeURIComponent(name)} prefetch={false}>{name} </Link>)}</p> : null}
-          {title.themes?.length ? <p>Themes: {title.themes.join(', ')}</p> : null}
         </Panel>
+        <FilmDNA title={title} payload={row.tmdbPayload} follows={follows} awards={awards} canFollow={Boolean(profile)} />
         {title.kind === 'series' && nextEpisode && <Panel title="Next episode">
           <h3>{nextEpisode.name}</h3>
           <p>{[
@@ -231,9 +233,10 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
         <ArtworkSelector mediaId={id} posters={posterOptions} backdrops={backdropOptions} logos={logoOptions}
           selectedPosterUrl={selectedPosterUrl} selectedBackdropUrl={selectedBackdropUrl} selectedLogoUrl={selectedLogoUrl}
           signedIn={Boolean(profile)} />
-        {lists.length > 0 && <Panel title="Collect this title"><ActionForm action={changeCollection} label="Add to collection">
+        {lists.filter(list => list.collectionType === 'manual').length > 0 && <Panel title="Collect this title"><ActionForm action={changeCollection} label="Add to collection">
           <input type="hidden" name="operation" value="add" /><input type="hidden" name="mediaId" value={id} />
-          <label>Collection<select name="id">{lists.map(list => <option key={list.id} value={list.id}>{list.name}</option>)}</select></label>
+          <label>Collection<select name="id">{lists.filter(list => list.collectionType === 'manual')
+            .map(list => <option key={list.id} value={list.id}>{list.name}</option>)}</select></label>
         </ActionForm></Panel>}
       </aside></div>
       {children.length > 0 && (

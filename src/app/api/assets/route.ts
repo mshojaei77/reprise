@@ -1,53 +1,35 @@
-import { open } from 'node:fs/promises';
-import path from 'node:path';
-import { artworkCacheKey } from '@/lib/media/artwork-cache-key';
-import { artworkContentType, normalizeArtworkSource } from '@/lib/media/artwork-source';
+import { artworkVariantSource, type ArtworkDeliveryContext, normalizeArtworkSource } from '@/lib/media/artwork-source';
+import { artworkDeliveryFailure, deliver } from '@/lib/media/demand-cache';
 import { enqueueArtworkJob } from '@/lib/media/artwork-queue';
 
-const MAX_BYTES = Number(process.env.REPRISE_ARTWORK_MAX_BYTES) || 10 * 1024 * 1024;
-
 export async function GET(request: Request) {
-  const root = process.env.REPRISE_ASSET_DIR;
+  const started = performance.now();
   const url = new URL(request.url);
   const source = normalizeArtworkSource(url.searchParams.get('url'));
-  if (!root || !source) return new Response(null, { status: 404 });
-  const mediaId = url.searchParams.get('mediaId');
-  const assetType = url.searchParams.get('type') ?? 'unknown';
-  const priorityValue = url.searchParams.get('priority');
-  const priority = priorityValue === null ? Number.NaN : Number(priorityValue);
-  const queueMissing = async (sourceMissing = false) => {
-    const queued = await enqueueArtworkJob({
-      source,
-      mediaId,
-      assetType,
-      priority: Number.isFinite(priority) ? priority : mediaId ? 5 : 10,
-      sourceMissing,
-    }).catch(() => ({ queued: false, state: 'not_requested' as const }));
-    return new Response(null, { status: 404, headers: {
-      'Cache-Control': 'no-store',
-      'X-Artwork-State': queued.state,
-    } });
-  };
-  const key = artworkCacheKey(source);
-  try {
-    const file = await open(path.join(root, key), 'r');
-    try {
-      const { size } = await file.stat();
-      if (size <= 0 || size > MAX_BYTES) return queueMissing(true);
-      const bytes = await file.readFile();
-      const type = artworkContentType(bytes);
-      if (!type) return queueMissing(true);
-      const etag = `"${key}"`;
-      if (request.headers.get('if-none-match') === etag) return new Response(null, { status: 304 });
-      return new Response(bytes, { headers: {
-        'Content-Type': type,
-        'Content-Length': String(bytes.length),
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'public, max-age=31536000, immutable',
-        ETag: etag,
-      } });
-    } finally { await file.close(); }
-  } catch {
-    return queueMissing(true);
+  if (!process.env.REPRISE_ASSET_DIR || !source) return new Response(null,{status:404});
+  const width = Number(url.searchParams.get('w')) || 1280;
+  if (![96,160,192,256,320,384,512,640,1280].includes(width)) return new Response(null,{status:400});
+  const priority = request.headers.get('x-watchify-maintenance') === 'repair' ? 4 :
+    url.searchParams.get('p') === '0' ? 0 : url.searchParams.get('p') === '2' ? 2 : 1;
+  const variant = artworkVariantSource(source,url.searchParams.get('type') as ArtworkDeliveryContext['assetType'],width);
+  const result = await deliver(variant,source,width,priority);
+  if (!result) {
+    if (priority < 3) void enqueueArtworkJob({source:variant,priority,sourceMissing:true}).catch(()=>{});
+    const failure = artworkDeliveryFailure(variant,width);
+    const headers = new Headers({'Cache-Control':'no-store'});
+    if (failure?.retryAfter) headers.set('Retry-After',String(failure.retryAfter));
+    if (failure) headers.set('X-Artwork-Failure',failure.code);
+    return new Response(null,{status:failure?.status ?? 503,headers});
   }
+  const elapsed = (performance.now()-started).toFixed(1);
+  const etag = '"'+result.digest+'"';
+  const ttl = Math.max(0,Math.floor((result.expires-Date.now())/1000));
+  const headers = new Headers({
+    'Content-Type':result.type,'X-Content-Type-Options':'nosniff',
+    'Cache-Control':'private, max-age='+Math.min(ttl,86400)+', must-revalidate',
+    'Server-Timing':'artwork;dur='+elapsed, ETag:etag,
+  });
+  if (request.headers.get('if-none-match')?.split(',').some(tag=>tag.trim()===etag)) return new Response(null,{status:304,headers});
+  headers.set('Content-Length',String(result.bytes.length));
+  return new Response(new Uint8Array(result.bytes),{headers});
 }

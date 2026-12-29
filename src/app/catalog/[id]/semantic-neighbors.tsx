@@ -37,7 +37,7 @@ export async function SemanticNeighbors({ mediaId }: { mediaId: string }) {
       <ul className="space-y-2">
         {candidates.map(candidate => (
           <li key={candidate.id}>
-            <Link href={`/catalog/${candidate.id}`} className="underline">{candidate.title}</Link>
+            <Link href={`/catalog/${candidate.id}`} prefetch={false} className="underline">{candidate.title}</Link>
             <span className="ml-2 text-sm text-gray-300">Plot cosine similarity: {candidate.similarity.toFixed(2)}</span>
           </li>
         ))}

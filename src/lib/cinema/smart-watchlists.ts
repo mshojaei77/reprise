@@ -1,7 +1,7 @@
 import 'server-only';
 import { and, asc, desc, eq, ilike, inArray } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
-import { collectionItems, collections, media, profiles } from '@/lib/db/schema';
+import { collectionItems, collections, generatedCollectionExclusions, media, profiles } from '@/lib/db/schema';
 import { personalMatches } from './discovery';
 import { titlesById } from './catalog';
 import { matchesSmartWatchlistSpec, smartWatchlistSeedHint } from './smart-watchlist-parser';
@@ -33,8 +33,11 @@ export async function refreshSmartWatchlist(profile: string, collectionId: strin
   const matches = await personalMatches(profile, 120);
   const titles = await titlesById([...matches.map(match => match.id), ...(spec.seedMediaId ? [spec.seedMediaId] : [])]);
   const seed = spec.seedMediaId ? titles.get(spec.seedMediaId) : null;
+  const excludedRows = await db.select({ mediaId: generatedCollectionExclusions.mediaId }).from(generatedCollectionExclusions)
+    .where(eq(generatedCollectionExclusions.collectionId, collectionId));
+  const excluded = new Set(excludedRows.map(item => item.mediaId));
   const ids = matches.flatMap(match => {
-    if (match.id === spec.seedMediaId) return [];
+    if (match.id === spec.seedMediaId || excluded.has(match.id)) return [];
     const title = titles.get(match.id);
     return title && matchesSmartWatchlistSpec(title, spec, seed) ? [match.id] : [];
   }).slice(0, 20);

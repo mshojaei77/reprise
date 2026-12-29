@@ -3,7 +3,7 @@ import 'server-only';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
 import { artworkJobs } from '@/lib/db/schema';
-import { providerHealthSnapshot } from '@/lib/providers/health';
+import { artworkProviderStatus } from '@/lib/providers/health';
 import { providerCanCacheArtwork } from '@/lib/providers/policy';
 import { artworkCacheKey } from './artwork-cache-key';
 import { normalizeArtworkSource } from './artwork-source';
@@ -90,7 +90,7 @@ export async function enqueueArtworkJob(input: ArtworkQueueInput) {
   const priority = Number.isFinite(input.priority) ? Math.min(1000, Math.max(0, Math.trunc(input.priority!))) : 10;
   const assetKey = artworkCacheKey(source);
   const now = new Date();
-  const healthValue = input.providerHealth ?? (await providerHealthSnapshot()).providers[provider]?.artwork?.status;
+  const healthValue = input.providerHealth ?? await artworkProviderStatus(provider);
   const providerHealth = (healthValue as ArtworkProviderHealth | undefined) ?? 'degraded';
   const [existing] = await db.select().from(artworkJobs).where(eq(artworkJobs.assetKey, assetKey)).limit(1);
 

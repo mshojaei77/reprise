@@ -62,7 +62,9 @@ export default async function CollectionPage({ params, searchParams }: {
           <input type="hidden" name="id" value={id} /><input type="hidden" name="operation" value="delete" />
         </ActionForm>
       </div>
-      {smart.items.length ? <div className="cinema-grid">{smart.items.map(item => <MediaCard key={item.title.id} title={item.title} />)}</div>
+      {smart.items.length ? <div className="cinema-grid">{smart.items.map((item, position) => <MediaCard key={item.title.id}
+        title={item.title} context="discovery" exposureSurface={`smart_watchlist:${id}`} recommendationSource="smart_watchlist"
+        generatedCollectionId={id} generatedCollectionType="smart" position={position} />)}</div>
         : <Empty><p>No current recommendations match this specification. Refine the request or add more taste evidence.</p></Empty>}
     </main>;
   }
@@ -90,7 +92,9 @@ export default async function CollectionPage({ params, searchParams }: {
           <input type="hidden" name="id" value={id} /><input type="hidden" name="archived" value={String(!mix.archived)} />
         </ActionForm>
       </div>
-      {mix.items.length ? <div className="cinema-grid">{mix.items.map(item => <MediaCard key={item.title.id} title={item.title} />)}</div>
+      {mix.items.length ? <div className="cinema-grid">{mix.items.map((item, position) => <MediaCard key={item.title.id}
+        title={item.title} context="discovery" exposureSurface={`mix:${id}`} recommendationSource="cinema_mix"
+        generatedCollectionId={id} generatedCollectionType="mix" position={position} />)}</div>
         : <Empty><p>This mix is refreshing from your existing recommendations. You can keep browsing while the current snapshot fills.</p></Empty>}
     </main>;
   }

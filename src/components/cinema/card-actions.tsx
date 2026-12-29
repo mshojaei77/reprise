@@ -1,9 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { FiBookmark, FiCheckCircle, FiInfo, FiMoreHorizontal, FiRepeat, FiRotateCcw, FiStar, FiX } from 'react-icons/fi';
-import { saveCardFeedback, saveFeatureFeedback, undoCardFeedback } from '@/lib/cinema/actions';
+import {
+  hideFromGeneratedCollection, recordRecommendationExposure, recordRecommendationOpened, restoreGeneratedCollectionItem,
+  saveCardFeedback, saveFeatureFeedback, undoCardFeedback,
+} from '@/lib/cinema/actions';
 import type { TitleFeatureFeedbackOption } from '@/lib/cinema/feature-feedback';
 
 export async function sendFeedback(id: string, name: string, value: string) {
@@ -24,13 +27,18 @@ export function IconButton({ label, children, onClick, pressed, disabled }: {
 export type CardContext = 'discovery' | 'library' | 'watchlist' | 'rewatch';
 
 export function CardActions({ id, title, context, watched, saved, revisit, rating, tasteExcluded = false,
-  snoozedUntil, featureOptions = [], reason, children, compact = false }: {
+  snoozedUntil, featureOptions = [], exposureSurface, recommendationSource = 'personalized',
+  generatedCollectionId, generatedCollectionType, position = 0, reason, children, compact = false }: {
   id: string; title: string; context: CardContext; watched: boolean; saved: boolean;
   revisit: boolean; rating?: number | null; tasteExcluded?: boolean; snoozedUntil?: Date | string | null;
-  featureOptions?: TitleFeatureFeedbackOption[];
+  featureOptions?: TitleFeatureFeedbackOption[]; exposureSurface?: string; recommendationSource?: string; position?: number;
+  generatedCollectionId?: string; generatedCollectionType?: 'smart' | 'mix';
   reason?: string; children?: ReactNode; compact?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const impressionKey = useRef<string | null>(null);
+  const impressionTask = useRef<Promise<void> | null>(null);
   const lock = useRef(false);
   const [bookmarked, setBookmarked] = useState(saved);
   const [viewed, setViewed] = useState(watched);
@@ -40,9 +48,42 @@ export function CardActions({ id, title, context, watched, saved, revisit, ratin
   const [selectedFeatures, setSelectedFeatures] = useState<string[]>([]);
   const [hidden, setHidden] = useState(false);
   const [skipped, setSkipped] = useState(false);
+  const [hiddenFromCollection, setHiddenFromCollection] = useState(false);
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
   const [undo, setUndo] = useState<{ id: string; restore: () => void }>();
+
+  useEffect(() => {
+    if ((context !== 'discovery' && context !== 'rewatch') || !exposureSurface || !root.current || impressionKey.current) return;
+    const node = root.current;
+    const record = () => {
+      if (impressionKey.current) return;
+      const key = crypto.randomUUID();
+      impressionKey.current = key;
+      impressionTask.current = recordRecommendationExposure(id, key, exposureSurface, recommendationSource, position, reason ?? '').catch(() => {});
+    };
+    if (typeof IntersectionObserver === 'undefined') { record(); return; }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting && entry.intersectionRatio >= 0.5)) {
+        observer.disconnect();
+        record();
+      }
+    }, { threshold: 0.5 });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [context, exposureSurface, id, position, reason, recommendationSource]);
+
+  function recordOpen(event: MouseEvent<HTMLDivElement>) {
+    if (context !== 'discovery' && context !== 'rewatch') return;
+    const target = event.target;
+    if (!(target instanceof Element) || !target.closest('a[href^="/catalog/"]')) return;
+    if (!impressionKey.current) {
+      impressionKey.current = crypto.randomUUID();
+      impressionTask.current = recordRecommendationExposure(id, impressionKey.current, exposureSurface ?? 'discovery', recommendationSource, position, reason ?? '').catch(() => {});
+    }
+    const key = impressionKey.current;
+    void (impressionTask.current ?? Promise.resolve()).then(() => recordRecommendationOpened(key)).catch(() => {});
+  }
 
   async function act(name: string, value: string, hide = false) {
     if (lock.current) return;
@@ -98,11 +139,52 @@ export function CardActions({ id, title, context, watched, saved, revisit, ratin
     } finally { lock.current = false; setPending(false); }
   }
 
+  async function hideFromCollection() {
+    if (!generatedCollectionId || lock.current) return;
+    lock.current = true;
+    setPending(true);
+    setNotice('');
+    try {
+      const form = new FormData();
+      form.set('collectionId', generatedCollectionId);
+      form.set('mediaId', id);
+      const result = await hideFromGeneratedCollection({ message: '' }, form);
+      if (result.error) throw new Error(result.message);
+      setHiddenFromCollection(true);
+      setHidden(true);
+      dialog.current?.close();
+      setNotice(result.message);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not hide this item.');
+    } finally { lock.current = false; setPending(false); }
+  }
+
+  async function restoreToCollection() {
+    if (!generatedCollectionId || lock.current) return;
+    lock.current = true;
+    setPending(true);
+    setNotice('');
+    try {
+      const form = new FormData();
+      form.set('collectionId', generatedCollectionId);
+      form.set('mediaId', id);
+      const result = await restoreGeneratedCollectionItem({ message: '' }, form);
+      if (result.error) throw new Error(result.message);
+      setHiddenFromCollection(false);
+      setHidden(false);
+      setNotice(result.message);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not restore this item.');
+    } finally { lock.current = false; setPending(false); }
+  }
+
   const discovery = context === 'discovery';
-  return <div className={compact ? 'feature-controls' : 'poster-interaction'} data-context={context}>
+  return <div ref={root} onClick={recordOpen} className={compact ? 'feature-controls' : 'poster-interaction'} data-context={context}>
     {!hidden && children}
     {hidden && <div className="poster-feedback" role="status">
-      {skipped ? 'Skipped for this view; your taste was not changed.' : pending ? 'Saving…' : 'Updated'}
+      {hiddenFromCollection ? 'Hidden from this generated collection; other recommendations and your taste were unchanged.' :
+        skipped ? 'Skipped for this view; your taste was not changed.' : pending ? 'Saving…' : 'Updated'}
+      {hiddenFromCollection && <IconButton label="Restore to collection" disabled={pending} onClick={restoreToCollection}><FiRotateCcw /></IconButton>}
       {skipped && <IconButton label="Undo skip" onClick={() => { setHidden(false); setSkipped(false); }}><FiRotateCcw /></IconButton>}
       {undo && <IconButton label="Undo" onClick={revert} disabled={pending}><FiRotateCcw /></IconButton>}</div>}
     {!hidden && <div className="poster-actions" aria-label={`Actions for ${title}`}>
@@ -135,6 +217,8 @@ export function CardActions({ id, title, context, watched, saved, revisit, ratin
       {viewed && <Link href={`/quick-add?title=${id}&rewatch=1`}>Log a rewatch</Link>}
       <Link href={`/catalog/${id}`} prefetch={false}>Details and collections</Link>
       <Link href={`/catalog/${id}#similar`} prefetch={false}>Find similar titles</Link>
+      {generatedCollectionId && generatedCollectionType && <button type="button" className="cinema-text-link" disabled={pending}
+        onClick={hideFromCollection}>Hide from this {generatedCollectionType === 'mix' ? 'mix' : 'Smart Watchlist'}</button>}
       {context === 'discovery' && <button type="button" className="cinema-text-link" onClick={() => {
         setSkipped(true); setHidden(true); dialog.current?.close();
       }}>Skip this card</button>}

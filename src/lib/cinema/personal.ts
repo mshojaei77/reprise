@@ -27,6 +27,7 @@ export async function collectionList(profile?: string) {
   const db = getDatabase();
   return db && profile ? db.select({
     id: collections.id, name: collections.name, count: sql<number>`count(${collectionItems.mediaId})::int`,
+    collectionType: collections.collectionType, pinned: collections.pinned,
     cover: sql<string | null>`(array_agg(${collectionItems.mediaId} ORDER BY ${collectionItems.position}))[1]`,
   }).from(collections).leftJoin(collectionItems, eq(collections.id, collectionItems.collectionId))
     .where(and(eq(collections.profileId, profile), eq(collections.archived, false), or(

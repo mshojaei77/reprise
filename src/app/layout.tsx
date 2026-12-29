@@ -7,6 +7,7 @@ import { getDatabase } from '@/lib/db/connection';
 import { profiles } from '@/lib/db/schema';
 import { activeProfile } from '@/lib/local-session';
 import { collectionList } from '@/lib/cinema/personal';
+import { PanelResizeHandle } from '@/components/cinema/panel-resize-handle';
 import { cookies } from 'next/headers';
 
 export const metadata = {
@@ -31,7 +32,10 @@ export default async function RootLayout({
   return (
     <html lang="en">
       <body data-density={compact ? 'compact' : undefined}><a className="cinema-skip" href="#content">Skip to content</a>
-        <div className="cinema-shell"><aside className="cinema-sidebar"><Brand /><Navigation /><CollectionNavigation collections={collections} /></aside>
+        <div className="cinema-shell"><aside className="cinema-sidebar"><Brand /><Navigation /><CollectionNavigation collections={collections} />
+          <PanelResizeHandle selector=".cinema-shell" property="--sidebar-width" storageKey="watchify.sidebar.width"
+            label="Resize navigation panel" initialWidth={220} minWidth={160} maxWidth={360} className="sidebar-resize-handle" />
+        </aside>
           <div className="cinema-workspace"><Topbar account={account?.name} />
             <div className="cinema-content" id="content">{children}</div>
           </div>

@@ -52,6 +52,7 @@ async function NextWatch({ profile, params }: { profile: string; params: Params 
   }), { kind, mood, minutes, exploration });
   const picks = eligible.slice(0, 18).map(({ title, match }) => ({
     title, description: match.short_reason, reason: match.explanation,
+    recommendationSource: match.retrieval_sources.join(','),
   }));
   const featured = picks[0];
   return <>
@@ -71,7 +72,7 @@ async function NextWatch({ profile, params }: { profile: string; params: Params 
       <div className="cinema-row">
         <Link className="cinema-button primary" href={`/catalog/${featured.title.id}`} prefetch={false}>Explore title</Link>
         <CardActions compact id={featured.title.id} title={featured.title.title} context="discovery" watched={false} saved={false} revisit={false}
-          reason={featured.reason} />
+          exposureSurface="home_hero" recommendationSource={featured.recommendationSource} position={0} reason={featured.reason} />
       </div>
     </Hero> : <Hero title={intentActive ? 'No match for this session yet' : 'Find your next watch'}
       label={intentActive ? 'Tonight’s Mix' : 'Your cinema'} featured>

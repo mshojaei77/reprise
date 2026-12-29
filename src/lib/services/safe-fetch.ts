@@ -84,7 +84,10 @@ export async function safeFetch(
         resolve(new Response(Buffer.concat(chunks, size), { status: response.statusCode || 502, headers: responseHeaders }));
       });
     });
-    const abort = () => req.destroy(new Error('request_aborted'));
+    const abort = () => {
+      const reason = init.signal?.reason;
+      req.destroy(reason instanceof Error ? reason : new Error('request_aborted'));
+    };
     if (init.signal?.aborted) abort();
     else init.signal?.addEventListener('abort', abort, { once: true });
     req.setTimeout(8000, () => req.destroy(new Error('upstream_timeout')));

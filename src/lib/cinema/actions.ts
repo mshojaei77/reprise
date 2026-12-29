@@ -2,12 +2,13 @@
 
 import { randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
 import { appendInteractions, appendInteractionsInTransaction } from '@/lib/db/interactions';
 import {
-  artworkSelections, collections, collectionItems, interactionEvents, media, personalHistoryConfirmationBatchItems,
-  mediaIdentifiers, mediaProviderMetadata, personalHistoryConfirmationBatches, personalHistoryImportDecisions,
+  artworkSelections, collections, collectionItems, creatorFollows, generatedCollectionExclusions,
+  interactionEvents, media, personalHistoryConfirmationBatchItems,
+  mediaIdentifiers, mediaProviderMetadata, personalHistoryConfirmationBatches, personalHistoryImportDecisions, recommendationExposures,
   personalHistoryImports, personalRatingImports, profiles,
   tastePreferences,
 } from '@/lib/db/schema';
@@ -15,9 +16,13 @@ import { activeProfile } from '@/lib/local-session';
 import { normalizeArtworkSource } from '@/lib/media/artwork-source';
 import { requestRecommendationRefresh } from './discovery';
 import { titleFeatureFeedbackOptions } from './feature-feedback';
+import { TASTE_PROFILE_VERSION } from './taste-model';
+import { EMBEDDING_REVISION } from '@/lib/recommender-model';
 import { catalogFacets, effectiveEvent, UUID, viewingKinds } from './catalog';
 import { parseSmartWatchlistPrompt } from './smart-watchlist-parser';
 import { refreshSmartWatchlist, resolveSmartWatchlistSeed } from './smart-watchlists';
+import { creatorNameKey } from './creators';
+import { weeklyDiscoveries as loadWeeklyDiscoveries } from './weekly-discoveries';
 import {
   historyConfirmations, historyDecisionChanges, historyUndoItems, type HistoryImportDecision,
 } from './history-import-state';
@@ -539,6 +544,46 @@ export async function saveFeatureFeedback(
   }
 }
 
+export async function recordRecommendationExposure(
+  mediaId: string, impressionKey: string, surface: string, source: string, position: number, reason: string,
+): Promise<void> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const normalizedSurface = surface.trim().toLocaleLowerCase('en-US').replace(/[^a-z0-9:_-]+/g, '_').slice(0, 80);
+  const normalizedSource = source.trim().toLocaleLowerCase('en-US').replace(/[^a-z0-9,:_+-]+/g, '_').slice(0, 80) || 'personalized';
+  if (!profile || !db || !UUID.test(mediaId) || !UUID.test(impressionKey) || !normalizedSurface ||
+      !Number.isInteger(position) || position < 0 || position > 500) return;
+  await db.insert(recommendationExposures).values({
+    profileId: profile, mediaId, impressionKey, surface: normalizedSurface, source: normalizedSource, position,
+    reason: reason.trim().slice(0, 500), modelRevision: `discovery-v4:${TASTE_PROFILE_VERSION}:${EMBEDDING_REVISION}`,
+  }).onConflictDoNothing();
+}
+
+export async function recordRecommendationOpened(impressionKey: string): Promise<void> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  if (!profile || !db || !UUID.test(impressionKey)) return;
+  await db.update(recommendationExposures).set({ openedAt: new Date() }).where(and(
+    eq(recommendationExposures.profileId, profile), eq(recommendationExposures.impressionKey, impressionKey),
+    isNull(recommendationExposures.openedAt),
+  ));
+}
+
+export async function refreshWeeklyDiscoveries(previousState: Feedback, form: FormData): Promise<Feedback> {
+  void previousState;
+  void form;
+  const profile = await activeProfile();
+  if (!profile) return { message: 'Sign in to refresh your weekly discoveries.', error: true };
+  try {
+    const items = await loadWeeklyDiscoveries(profile, true);
+    if (!items.length) return { message: 'No current production recommendations are available to refresh yet.', error: true };
+    revalidatePath('/discover');
+    return { message: `Refreshed this week’s list with ${items.length} personalized title${items.length === 1 ? '' : 's'}.` };
+  } catch {
+    return { message: 'Weekly Discoveries could not refresh. Your existing list is still available.', error: true };
+  }
+}
+
 export async function editDiary(_: Feedback, form: FormData): Promise<Feedback> {
   const profile = await activeProfile();
   const db = getDatabase();
@@ -752,6 +797,75 @@ export async function setGeneratedCollectionArchived(_: Feedback, form: FormData
   if (!updated) return { message: 'Generated collection unavailable.', error: true };
   revalidatePath('/', 'layout');
   return { message: archived === 'true' ? 'Collection archived.' : 'Collection restored.' };
+}
+
+export async function setCreatorFollow(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const operation = field(form, 'operation');
+  const role = field(form, 'role');
+  const name = field(form, 'name');
+  const nameKey = creatorNameKey(name);
+  if (!profile || !db || !['follow', 'unfollow'].includes(operation) ||
+      !['actor', 'director', 'writer', 'studio'].includes(role) || !nameKey || nameKey.length > 120 || /[\u0000-\u001f]/.test(name)) {
+    return { message: 'Choose a verified creator or studio.', error: true };
+  }
+  try {
+    if (operation === 'follow') {
+      await db.insert(creatorFollows).values({ profileId: profile, role: role as 'actor' | 'director' | 'writer' | 'studio', name: name.trim(), nameKey })
+        .onConflictDoNothing();
+    } else {
+      await db.delete(creatorFollows).where(and(
+        eq(creatorFollows.profileId, profile),
+        eq(creatorFollows.role, role as 'actor' | 'director' | 'writer' | 'studio'),
+        eq(creatorFollows.nameKey, nameKey),
+      ));
+    }
+    revalidatePath('/', 'layout');
+    return { message: operation === 'follow' ? `Following ${name.trim()}.` : `Unfollowed ${name.trim()}.` };
+  } catch {
+    return { message: 'Could not update this follow. Try again.', error: true };
+  }
+}
+
+export async function hideFromGeneratedCollection(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const collectionId = field(form, 'collectionId');
+  const mediaId = field(form, 'mediaId');
+  if (!profile || !db || !UUID.test(collectionId) || !UUID.test(mediaId)) {
+    return { message: 'Generated collection item unavailable.', error: true };
+  }
+  const [collection] = await db.select({ id: collections.id }).from(collections).where(and(
+    eq(collections.id, collectionId), eq(collections.profileId, profile), inArray(collections.collectionType, ['smart', 'mix']),
+  ));
+  if (!collection) return { message: 'Generated collection unavailable.', error: true };
+  await db.insert(generatedCollectionExclusions).values({ collectionId, mediaId }).onConflictDoNothing();
+  await db.delete(collectionItems).where(and(eq(collectionItems.collectionId, collectionId), eq(collectionItems.mediaId, mediaId)));
+  revalidatePath(`/library/collections/${collectionId}`);
+  revalidatePath('/', 'layout');
+  return { message: 'Hidden from this collection only. Other recommendations and your taste were unchanged.' };
+}
+
+export async function restoreGeneratedCollectionItem(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const collectionId = field(form, 'collectionId');
+  const mediaId = field(form, 'mediaId');
+  if (!profile || !db || !UUID.test(collectionId) || !UUID.test(mediaId)) {
+    return { message: 'Generated collection item unavailable.', error: true };
+  }
+  const [collection] = await db.select({ id: collections.id }).from(collections).where(and(
+    eq(collections.id, collectionId), eq(collections.profileId, profile), inArray(collections.collectionType, ['smart', 'mix']),
+  ));
+  if (!collection) return { message: 'Generated collection unavailable.', error: true };
+  await db.delete(generatedCollectionExclusions).where(and(
+    eq(generatedCollectionExclusions.collectionId, collectionId), eq(generatedCollectionExclusions.mediaId, mediaId),
+  ));
+  await refreshSmartWatchlist(profile, collectionId, true);
+  revalidatePath(`/library/collections/${collectionId}`);
+  revalidatePath('/', 'layout');
+  return { message: 'This title can appear in the generated collection again.' };
 }
 
 export async function saveArtworkSelection(_: Feedback, form: FormData): Promise<Feedback> {

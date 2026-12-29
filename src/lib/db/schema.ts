@@ -198,6 +198,28 @@ export const recommendationSnapshots = pgTable('recommendation_snapshots', {
   check('recommendation_snapshots_kind', sql`${table.kind} ~ '^[a-z0-9_-]{1,48}$'`),
 ]);
 
+export const recommendationExposures = pgTable('recommendation_exposures', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  mediaId: uuid('media_id').notNull().references(() => media.id, { onDelete: 'cascade' }),
+  impressionKey: uuid('impression_key').notNull(),
+  surface: text('surface').notNull(),
+  source: text('source').notNull().default('personalized'),
+  position: integer('position').notNull(),
+  reason: text('reason').notNull().default(''),
+  modelRevision: text('model_revision').notNull(),
+  presentedAt: timestamp('presented_at', { withTimezone: true }).notNull().defaultNow(),
+  openedAt: timestamp('opened_at', { withTimezone: true }),
+}, (table) => [
+  unique('recommendation_exposures_profile_impression_key').on(table.profileId, table.impressionKey),
+  check('recommendation_exposures_surface_length', sql`length(trim(${table.surface})) BETWEEN 1 AND 80`),
+  check('recommendation_exposures_source_length', sql`length(trim(${table.source})) BETWEEN 1 AND 80`),
+  check('recommendation_exposures_position_range', sql`${table.position} BETWEEN 0 AND 500`),
+  check('recommendation_exposures_reason_length', sql`length(${table.reason}) <= 500`),
+  index('recommendation_exposures_profile_time').on(table.profileId, table.presentedAt),
+  index('recommendation_exposures_profile_media_time').on(table.profileId, table.mediaId, table.presentedAt),
+]);
+
 export const personalHistoryImports = pgTable('personal_history_imports', {
   profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
   provider: text('provider').notNull(),
@@ -374,6 +396,28 @@ export const collectionItems = pgTable('collection_items', {
   mediaId: uuid('media_id').notNull().references(() => media.id),
   position: integer('position').notNull(),
 }, (table) => [primaryKey({ columns: [table.collectionId, table.mediaId] })]);
+
+export const generatedCollectionExclusions = pgTable('generated_collection_exclusions', {
+  collectionId: uuid('collection_id').notNull().references(() => collections.id, { onDelete: 'cascade' }),
+  mediaId: uuid('media_id').notNull().references(() => media.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.collectionId, table.mediaId] }),
+  index('generated_collection_exclusions_media').on(table.mediaId, table.collectionId),
+]);
+
+export const creatorFollows = pgTable('creator_follows', {
+  profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  role: text('role').$type<'actor' | 'director' | 'writer' | 'studio'>().notNull(),
+  name: text('name').notNull(),
+  nameKey: text('name_key').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.profileId, table.role, table.nameKey] }),
+  check('creator_follows_role', sql`${table.role} IN ('actor', 'director', 'writer', 'studio')`),
+  check('creator_follows_name', sql`length(trim(${table.name})) BETWEEN 1 AND 120 AND length(trim(${table.nameKey})) BETWEEN 1 AND 120`),
+  index('creator_follows_profile_role').on(table.profileId, table.role, table.nameKey),
+]);
 
 
 export const artworkSelections = pgTable('artwork_selections', {

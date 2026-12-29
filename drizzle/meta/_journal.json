@@ -148,6 +148,27 @@
       "when": 1798569568910,
       "tag": "0020_mixed_banshee",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798573988845,
+      "tag": "0021_late_star_brand",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798574629688,
+      "tag": "0022_broad_wendell_vaughn",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798574789041,
+      "tag": "0023_slim_reaper",
+      "breakpoints": true
     }
   ]
 }

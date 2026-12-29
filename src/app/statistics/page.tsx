@@ -5,30 +5,79 @@ import { tally } from '@/lib/cinema/personal';
 import { revisionCache, tasteSnapshot } from '@/lib/cinema/profile-snapshot';
 import { param, type Params } from '@/lib/cinema/catalog';
 import { ratingDistribution, ratingTimeline, type RatingTimelineRange } from '@/lib/cinema/rating-analysis';
+import { discoveryMetrics } from '@/lib/cinema/discovery-analytics';
+import { getDatabase } from '@/lib/db/connection';
+import { interactionEvents } from '@/lib/db/schema';
+import { and, asc, eq, gte, inArray, lt } from 'drizzle-orm';
+import { effectiveEvent, viewingKinds } from '@/lib/cinema/catalog';
+import { replayWindow, summarizeReplay, type ReplayPeriod, type ReplayViewing } from '@/lib/cinema/replay';
 
 export default async function Statistics({ searchParams }: { searchParams: Promise<Params> }) {
   const params = await searchParams;
   const candidate = param(params, 'range');
   const range: RatingTimelineRange = candidate === '12m' || candidate === '24m' ? candidate : 'all';
+  const replayCandidate = param(params, 'period');
+  const replayPeriod: ReplayPeriod = replayCandidate === 'quarter' || replayCandidate === 'year' ? replayCandidate : 'month';
+  const now = new Date();
+  const currentYear = now.getUTCFullYear();
   const requestedYear = Number(param(params, 'year'));
-  const replayYear = Number.isInteger(requestedYear) && requestedYear >= 1870 && requestedYear <= new Date().getUTCFullYear()
-    ? requestedYear : new Date().getUTCFullYear();
+  const replayYear = Number.isInteger(requestedYear) && requestedYear >= 1870 && requestedYear <= currentYear
+    ? requestedYear : currentYear;
+  const defaultSlot = replayPeriod === 'month'
+    ? (replayYear === currentYear ? now.getUTCMonth() + 1 : 12)
+    : replayPeriod === 'quarter' ? (replayYear === currentYear ? Math.floor(now.getUTCMonth() / 3) + 1 : 4) : 1;
+  const requestedSlot = Number(param(params, replayPeriod === 'month' ? 'month' : 'quarter'));
+  const replaySlot = replayPeriod === 'year' ? 1
+    : Number.isInteger(requestedSlot) && requestedSlot >= 1 && requestedSlot <= (replayPeriod === 'month' ? 12 : 4)
+      ? requestedSlot : defaultSlot;
+  const window = replayWindow(replayPeriod, replayYear, replaySlot);
   const profile = await activeProfile();
-  const data = profile ? await summaries(profile, `statistics-v4:${range}:${replayYear}`, range, replayYear) : null;
+  const [data, discovery] = profile ? await Promise.all([
+    summaries(profile, `statistics-v5:${range}:${replayPeriod}:${replayYear}:${replaySlot}`, range, window), discoveryMetrics(profile),
+  ]) : [null, null];
   return <main className="cinema-page">
     <header className="page-heading"><h1>Statistics</h1><p>Your ratings and viewing activity.</p></header>
     {!data ? <Empty><Link className="cinema-text-link" href="/profile">Sign in to see your statistics</Link></Empty> : <>
       <Panel title="At a glance"><Metrics items={data.metrics} /></Panel>
-      <Panel title={`Watchify Replay · ${data.replay.year}`}>
+      <Panel title={`Watchify Replay · ${data.replay.label}`}>
+        <form action="/statistics" method="get" className="replay-controls">
+          <label>Replay period<select name="period" defaultValue={replayPeriod}>
+            <option value="month">Monthly</option><option value="quarter">Quarterly</option><option value="year">Annual</option>
+          </select></label>
+          <label>Year<input name="year" type="number" min="1870" max={currentYear} defaultValue={replayYear} /></label>
+          {replayPeriod === 'month' && <label>Month<select name="month" defaultValue={replaySlot}>
+            {Array.from({ length: 12 }, (_, index) => <option key={index + 1} value={index + 1}>
+              {new Intl.DateTimeFormat('en', { month: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(2020, index, 1)))}
+            </option>)}
+          </select></label>}
+          {replayPeriod === 'quarter' && <label>Quarter<select name="quarter" defaultValue={replaySlot}>
+            {[1, 2, 3, 4].map(quarter => <option key={quarter} value={quarter}>Q{quarter}</option>)}
+          </select></label>}
+          <button className="cinema-button primary" type="submit">View Replay</button>
+        </form>
         {data.replay.watchEvents || data.replay.ratingCount ? <>
-          <p>Your year in cinema, based on saved ratings and confirmed viewing events.</p>
+          <p>Based on saved ratings and dated, confirmed viewing events. Compared with {data.replay.previousLabel} where enough genre evidence exists.</p>
           <Metrics items={[
             ['Confirmed viewings', data.replay.watchEvents], ['Rewatches', data.replay.rewatches],
             ['Ratings', data.replay.ratingCount], ['Average rating', data.replay.average],
           ]} />
-          {data.replay.topGenre && <p>Your most-rated genre: <strong>{data.replay.topGenre}</strong>.</p>}
-        </> : <p>No ratings or confirmed viewing events are recorded for {data.replay.year}.</p>}
+          {data.replay.topGenre && <p>Most-rated genre this period: <strong>{data.replay.topGenre}</strong>.</p>}
+          <section className="replay-evolution" aria-label="Taste evolution">
+            <h3>Taste evolution</h3>
+            {data.replay.evolution.length ? <ul>{data.replay.evolution.map(item => <li key={item.genre}>
+              <strong>{item.genre}</strong> ratings {item.change > 0 ? 'rose' : 'fell'} {Math.abs(item.change).toFixed(1)} points
+              <span className="cinema-meta">{item.previousAverage.toFixed(1)} → {item.currentAverage.toFixed(1)} · {item.previousCount} vs {item.currentCount} rated titles</span>
+            </li>)}</ul> : <p className="cinema-meta">There isn’t enough repeated genre evidence in both periods to show a reliable change yet.</p>}
+          </section>
+        </> : <p>No ratings or dated, confirmed viewing events are recorded for {data.replay.label}.</p>}
       </Panel>
+      {discovery && <Panel title="Discovery outcomes · 90 days">
+        <p>These measures use visible recommendation impressions and later saved ratings. Opening a title is curiosity, not a success signal.</p>
+        <Metrics items={[
+          ['Visible recommendations', discovery.impressions], ['Opened titles', discovery.opened],
+          ['Later rated 8–10', discovery.successful], ['Repeat exposures', discovery.repeated],
+        ]} />
+      </Panel>}
       <div className="analytics-grid">
         <Panel title="Rating distribution"><Histogram items={data.distribution} /></Panel>
         <Panel title="Movies and TV rated"><Bars items={data.types} /></Panel>
@@ -50,8 +99,17 @@ export default async function Statistics({ searchParams }: { searchParams: Promi
   </main>;
 }
 
-const summaries = revisionCache(async (profile, range: RatingTimelineRange, year: number) => {
-  const { history } = await tasteSnapshot(profile);
+const summaries = revisionCache(async (profile, range: RatingTimelineRange,
+  window: ReturnType<typeof replayWindow>) => {
+  const [snapshot, viewingEvents] = await Promise.all([
+    tasteSnapshot(profile),
+    getDatabase()?.select({ kind: interactionEvents.kind, occurredAt: interactionEvents.occurredAt })
+      .from(interactionEvents).where(and(
+        eq(interactionEvents.profileId, profile), effectiveEvent, inArray(interactionEvents.kind, [...viewingKinds]),
+        gte(interactionEvents.occurredAt, window.previousStart), lt(interactionEvents.occurredAt, window.end),
+      )).orderBy(asc(interactionEvents.occurredAt)) ?? Promise.resolve([]),
+  ]);
+  const history = snapshot.history;
   const watched = history.filter(item => item.state.watchCount > 0);
   const rated = history.filter(item => item.state.rating !== null);
   const averageRating = rated.length
@@ -62,31 +120,24 @@ const summaries = revisionCache(async (profile, range: RatingTimelineRange, year
     ratedAt: item.state.ratedAt,
     genres: item.genres ?? [],
   })), range);
-  const events = watched.reduce((n, item) => n + item.state.watchCount, 0);
+  const eventTotal = watched.reduce((n, item) => n + item.state.watchCount, 0);
   const rewatches = watched.reduce((n, item) => n + item.state.rewatchCount, 0);
   const high = rated.filter(item => (item.state.rating ?? 0) >= 8);
-  const yearly = history.filter(item => item.state.lastWatchedAt?.getUTCFullYear() === year);
-  const yearlyRated = rated.filter(item => item.state.ratedAt?.getUTCFullYear() === year);
-  const yearlyAverage = yearlyRated.length
-    ? (yearlyRated.reduce((total, item) => total + (item.state.rating ?? 0), 0) / yearlyRated.length).toFixed(2)
-    : '—';
-  const topGenre = tally(yearlyRated.flatMap(item => item.genres ?? []))[0]?.[0] ?? null;
+  const replayViewings: ReplayViewing[] = viewingEvents.filter(event =>
+    event.kind === 'watch_completed' || event.kind === 'rewatch_completed')
+    .map(event => ({ kind: event.kind as ReplayViewing['kind'], occurredAt: event.occurredAt }));
+  const replay = summarizeReplay(window, history.map(item => ({
+    rating: item.state.rating, ratedAt: item.state.ratedAt, genres: item.genres ?? [],
+  })), replayViewings);
   const languageNames = new Intl.DisplayNames('en', { type: 'language', fallback: 'code' });
   const metrics: [string, string | number][] = [['Rated titles', rated.length], ['Average rating', averageRating],
-    ['Rated 8–10', high.length], ['Confirmed viewings', events], ['Rewatches', rewatches]];
+    ['Rated 8–10', high.length], ['Confirmed viewings', eventTotal], ['Rewatches', rewatches]];
   return {
     metrics, distribution: ratingDistribution(rated.map(item => ({
       rating: item.state.rating, ratedAt: item.state.ratedAt, genres: item.genres ?? [],
     }))),
     monthly: ratedByMonth,
-    replay: {
-      year,
-      watchEvents: yearly.reduce((total, item) => total + item.state.watchCount, 0),
-      rewatches: yearly.reduce((total, item) => total + item.state.rewatchCount, 0),
-      ratingCount: yearlyRated.length,
-      average: yearlyAverage,
-      topGenre,
-    },
+    replay,
      types: tally(rated.map(item => item.kind === 'movie' ? 'Movies' : 'TV Series')),
     genres: tally(rated.flatMap(item => item.genres ?? [])),
      eras: tally(rated.flatMap(item => item.releaseYear ? [`${Math.floor(item.releaseYear / 10) * 10}s`] : []))
