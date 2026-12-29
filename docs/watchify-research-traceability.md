@@ -10,8 +10,8 @@ Internal checklist for the attached Spotify-inspired specification. Statuses dis
 | P0-04 | P0 | Weekly discovery controls and stable refresh | Partial | Discover uses the production recommendation snapshot; add collection state and controls. |
 | P0-05 | P0 | Snooze, skip, hide, not-interested and more/less feedback remain distinct | Partial | Skip is view-local; 30-day snooze and more/less signals persist separately from ratings; mix-scoped hide needs stable mix identity. |
 | P0-06 | P0 | Smart Order and Smart Watchlists | Open | Watchlist is currently a filtered personal list; add persisted, editable structured specifications and safe ordering. |
-| P0-07 | P0 | Personalized Home modules and module ordering | Partial | Home shows production recommendations, mixes and rewatch; add context-aware section selection/ranking. |
-| P0-08 | P0 | Long-term, temporary and aspirational user intent | Open | Numerical taste/preferences exist; add explicit session and aspirational state without contaminating durable taste. |
+| P0-07 | P0 | Personalized Home modules and module ordering | Partial | Home shows production recommendations, mixes and rewatch; session filters now alter the recommendation slice, while module ordering remains fixed. |
+| P0-08 | P0 | Long-term, temporary and aspirational user intent | Partial | Home session intent is URL-scoped and does not change saved Cinema DNA; aspirational preference lifecycle remains open. |
 | P0-09 | P0 | Multi-interest, evidence-backed retrieval and calibrated relevant diversity | Partial | Existing snapshot ranker, explanations and diversity remain; extend with new feedback and quality checks. |
 | P0-10 | P0 | Exposure and subsequent-outcome tracking | Partial | Event types exist, but visible impressions/positions/outcomes need a bounded consumer path. |
 | P1-01 | P1 | Smart Order and Enhance for saved collections | Open | Keep suggestions separate from manually saved collection membership. |

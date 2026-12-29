@@ -5,7 +5,7 @@ import { SafeImage } from '@/components/cinema/safe-image';
 import { CardActions } from '@/components/cinema/card-actions';
 import { PeopleRail } from '@/components/cinema/people-rail';
 import { activeProfile } from '@/lib/local-session';
-import { activity, artwork, titlesById } from '@/lib/cinema/catalog';
+import { activity, artwork, param, titlesById, type Params } from '@/lib/cinema/catalog';
 import { personalMatches } from '@/lib/cinema/discovery';
 import { displayPeople, personalPeople } from '@/lib/cinema/people';
 import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
@@ -13,15 +13,16 @@ import { revisitCandidates } from '@/lib/cinema/revisit';
 import { RatingBadge } from '@/components/cinema/ui';
 import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 import { MixCovers } from '@/components/cinema/mix-covers';
+import { filterSessionCandidates } from '@/lib/cinema/session-intent';
 
-export default async function Home() {
-  const profile = await activeProfile();
+export default async function Home({ searchParams }: { searchParams: Promise<Params> }) {
+  const [profile, params] = await Promise.all([activeProfile(), searchParams]);
   return <main className="cinema-page home-screen">
     {profile ? <>
       <div className="home-layout">
         <div className="home-primary">
           <Suspense fallback={<div className="cinema-skeleton hero-skeleton" aria-label="Loading your picks" role="status" />}>
-            <NextWatch profile={profile} />
+            <NextWatch profile={profile} params={params} />
           </Suspense>
           <Suspense fallback={null}><HomeArchive profile={profile} /></Suspense>
         </div>
@@ -35,16 +36,26 @@ export default async function Home() {
   </main>;
 }
 
-async function NextWatch({ profile }: { profile: string }) {
-  const matches = await personalMatches(profile);
-  const titles = await titlesById(matches.slice(0, 18).map(match => match.id));
-  const picks = matches.slice(0, 18).flatMap(match => {
+async function NextWatch({ profile, params }: { profile: string; params: Params }) {
+  const kind = param(params, 'kind');
+  const mood = param(params, 'mood', 80).toLocaleLowerCase('en-US');
+  const requestedMinutes = Number(param(params, 'minutes'));
+  const minutes = Number.isInteger(requestedMinutes) && requestedMinutes >= 30 && requestedMinutes <= 600
+    ? requestedMinutes : null;
+  const exploration = param(params, 'explore') === 'more' ? 'more' : 'familiar';
+  const intentActive = Boolean(kind || mood || minutes || param(params, 'explore'));
+  const matches = await personalMatches(profile, intentActive ? 120 : 18);
+  const titles = await titlesById(matches.map(match => match.id));
+  const eligible = filterSessionCandidates(matches.flatMap(match => {
     const title = titles.get(match.id);
-    return title ? [{ title, description: match.short_reason, reason: match.explanation }] : [];
-  });
+    return title ? [{ title, match, redundancy: match.redundancy, rerank_score: match.rerank_score }] : [];
+  }), { kind, mood, minutes, exploration });
+  const picks = eligible.slice(0, 18).map(({ title, match }) => ({
+    title, description: match.short_reason, reason: match.explanation,
+  }));
   const featured = picks[0];
   return <>
-    {featured ? <Hero title={featured.title.title} label="Your Cinema · Tonight’s pick" featured mediaId={featured.title.id}
+    {featured ? <Hero title={featured.title.title} label={intentActive ? 'Tonight’s Mix · Your cinema' : 'Your Cinema · Tonight’s pick'} featured mediaId={featured.title.id}
       image={await artwork(featured.title.id, true) ?? featured.title.backdropUrl}
 
       posterFallbackSources={artworkFallbackSources('poster', [
@@ -62,9 +73,29 @@ async function NextWatch({ profile }: { profile: string }) {
         <CardActions compact id={featured.title.id} title={featured.title.title} context="discovery" watched={false} saved={false} revisit={false}
           reason={featured.reason} />
       </div>
-    </Hero> : <Hero title="Find your next watch" label="Your cinema" featured>
-      <Link className="cinema-button primary" href="/discover">Explore the catalog</Link>
+    </Hero> : <Hero title={intentActive ? 'No match for this session yet' : 'Find your next watch'}
+      label={intentActive ? 'Tonight’s Mix' : 'Your cinema'} featured>
+      <Link className="cinema-button primary" href={intentActive ? '/' : '/discover'}>
+        {intentActive ? 'Clear session intent' : 'Explore the catalog'}
+      </Link>
     </Hero>}
+    <details className="cinema-panel session-intent" open={intentActive}>
+      <summary>Set tonight’s mood, time and format</summary>
+      <p>These filters only shape this session. They do not change your saved Cinema DNA.</p>
+      <form className="cinema-filters" action="/" method="get">
+        <label>Format<select name="kind" defaultValue={kind}>
+          <option value="">Any</option><option value="movie">Movies</option><option value="series">TV series</option><option value="anime">Anime</option>
+        </select></label>
+        <label>Mood or story<input name="mood" maxLength={80} defaultValue={param(params, 'mood')}
+          placeholder="Use metadata such as mystery or revenge" /></label>
+        <label>Minutes available<input name="minutes" type="number" min="30" max="600" step="15"
+          defaultValue={minutes ?? ''} placeholder="120" /></label>
+        <label>Exploration<select name="explore" defaultValue={exploration}>
+          <option value="familiar">Stay close to my taste</option><option value="more">Try a new lane</option>
+        </select></label>
+        <button className="cinema-button primary" type="submit">Tune tonight’s mix</button>
+      </form>
+    </details>
     <Suspense fallback={null}><MixCovers profile={profile} /></Suspense>
     <Shelf title="Discover your next favorite" items={picks.slice(1, 12)} />
     <Shelf title="Explore another side of your taste" items={picks.slice(12, 18)} wide />
