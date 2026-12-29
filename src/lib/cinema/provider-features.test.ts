@@ -55,10 +55,12 @@ describe('provider-backed cinematic feature assignments', () => {
     ]));
   });
 
-  it('normalizes TVmaze plot evidence and treats missing fields as unknown', () => {
-    const assignments = providerFeatureAssignments('media-3', null, null, {
-      tvmazeId: 88,
-      summary: 'A detective investigates a murder mystery and exposes a corrupt network.',
+  it('normalizes TMDB plot evidence and treats missing fields as unknown', () => {
+    const assignments = providerFeatureAssignments('media-3', {
+      tmdbId: 88,
+      overview: 'A detective investigates a murder mystery and exposes a corrupt network.',
+    }, null, {
+      tvmazeId: 89,
     });
     const inferred = buildTasteProfile([{
       mediaId: 'media-3', rating: 8, featureAssignments: assignments,
@@ -67,5 +69,13 @@ describe('provider-backed cinematic feature assignments', () => {
 
     expect(inferred.features.some(item => item.dimension === 'theme' && item.value === 'Investigation & Mystery')).toBe(true);
     expect(absent.features).toEqual([]);
+  });
+
+  it('does not use unvalidated TVmaze summary themes as preference features', () => {
+    const assignments = providerFeatureAssignments('media-5', null, null, {
+      tvmazeId: 99,
+      summary: 'A detective investigates a murder mystery.',
+    });
+    expect(assignments.some(item => item.sourceProvider === 'tvmaze' && item.dimension === 'theme')).toBe(false);
   });
 });

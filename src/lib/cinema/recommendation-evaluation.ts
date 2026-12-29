@@ -3,6 +3,7 @@ import {
   classifyCinematicFeatures,
   scoreTasteCandidate,
   DEFAULT_SPECIFICITY_DAMPING,
+  DEFAULT_COMPLEMENTARY_PROVIDER_WEIGHT,
   type TasteCandidate,
   type TasteEvidence,
 } from './taste-model';
@@ -193,13 +194,14 @@ export function evaluateHeldoutRatings(
   training: readonly TasteEvidence[],
   holdout: readonly TasteEvidence[],
   alphas: readonly number[] = [0, 0.05, 0.1, 0.15, 0.2],
-  prior = 1,
+  prior = 0.5,
   specificityDamping = DEFAULT_SPECIFICITY_DAMPING,
+  complementaryProviderWeight = DEFAULT_COMPLEMENTARY_PROVIDER_WEIGHT,
 ) {
   const candidates = holdout.filter(item => item.rating !== null && Number.isFinite(item.rating) && item.rating >= 1 && item.rating <= 10);
   const legacy = rankingMetrics(candidates, legacyRatingIntensityScores(training, candidates));
   const quantityFirst = alphas.map(alpha => {
-    const profile = buildTasteProfile(training, prior, alpha, specificityDamping);
+    const profile = buildTasteProfile(training, prior, alpha, specificityDamping, complementaryProviderWeight);
     const scores = candidates.map(candidate => scoreTasteCandidate(profile, candidate as TasteCandidate).score);
     return { alpha, metrics: rankingMetrics(candidates, scores) };
   });

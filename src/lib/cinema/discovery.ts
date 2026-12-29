@@ -15,7 +15,7 @@ import { rerankDiverseCandidates } from './recommendation-ranking';
 import { shortReason } from '@/lib/recommend/explain';
 import { eligibleRecommendations } from './recommendation-read-model';
 import { createRecommendationRefreshScheduler } from './recommendation-refresh-scheduler';
-import { mediaFeatureSources, providerFeatureAssignments } from './provider-features';
+import { providerFeatureAssignments, tmdbTasteFields } from './provider-features';
 
 const snapshotKind = 'discovery';
 const snapshotModelRevision = `discovery-v4:${TASTE_PROFILE_VERSION}:${EMBEDDING_REVISION}`;
@@ -326,20 +326,24 @@ async function loadMatches(profile: string) {
     else byId.set(row.id, { row, sources: new Set(['structured']) });
   }
   const scored = [...byId.values()].flatMap(({ row, sources }) => {
+    const tmdbFields = tmdbTasteFields(row.tmdb_payload);
     const candidate: TasteCandidate = {
       mediaId: row.id,
       title: row.title,
-      genres: row.genres,
-      themes: row.themes,
-      moods: row.moods,
-      directors: row.directors,
-      actors: row.actors,
-      language: row.language,
+      genres: tmdbFields.genres,
+      themes: tmdbFields.themes,
+      moods: tmdbFields.moods,
+      directors: tmdbFields.directors,
+      actors: tmdbFields.actors,
+      language: tmdbFields.language,
       kind: mediaKind(row.kind),
       sourceType: row.source_type,
-      overview: row.overview,
-      releaseYear: row.release_year,
-      featureSources: mediaFeatureSources(row, row.tmdb_payload, row.omdb_payload),
+      overview: tmdbFields.overview,
+      releaseYear: tmdbFields.releaseYear,
+      featureSources: {
+        genres: 'tmdb', themes: 'tmdb', moods: 'catalog', directors: 'tmdb', actors: 'tmdb',
+        language: 'tmdb', overview: 'tmdb',
+      },
       featureAssignments: providerFeatureAssignments(row.id, row.tmdb_payload, row.omdb_payload, row.tvmaze_payload),
     };
     const tasteScore = scoreTasteCandidate(taste, candidate, preferences);
@@ -356,10 +360,10 @@ async function loadMatches(profile: string) {
       seedRating: row.seed_rating === null ? null : Number(row.seed_rating),
       seedFavorite: Boolean(row.seed_favorite),
       candidateKind: row.kind,
-      candidateLanguage: row.language,
-      candidateGenres: row.genres ?? [],
-      candidateDirectors: row.directors ?? [],
-      candidateActors: row.actors ?? [],
+      candidateLanguage: candidate.language,
+      candidateGenres: candidate.genres ?? [],
+      candidateDirectors: candidate.directors ?? [],
+      candidateActors: candidate.actors ?? [],
       candidateSourceType: row.source_type,
       positiveFeatures: taste.features.filter(feature => feature.positiveStrength > 0.15)
         .map(feature => `${feature.dimension}:${feature.value}`),
@@ -373,14 +377,14 @@ async function loadMatches(profile: string) {
       seed_favorite: Boolean(row.seed_favorite),
       score,
       support: Number(row.support ?? 0),
-      genres: row.genres ?? [],
-      themes: row.themes ?? [],
-      moods: row.moods ?? [],
-      overview: row.overview,
-      release_year: row.release_year,
+      genres: candidate.genres ?? [],
+      themes: candidate.themes ?? [],
+      moods: candidate.moods ?? [],
+      overview: candidate.overview,
+      release_year: candidate.releaseYear,
       kind: row.kind,
       source_type: row.source_type,
-      language: row.language,
+      language: candidate.language,
       collection_id: row.collection_id,
       parent_series_id: row.parent_series_id,
       retrieval_sources: [...sources],

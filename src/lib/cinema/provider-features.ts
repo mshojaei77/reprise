@@ -2,6 +2,16 @@ import type { FeatureAssignmentInput, MediaFeatureSources } from './taste-model'
 import { classifyStoryFeatures } from './story-themes';
 
 type ProviderPayload = Record<string, unknown> | null | undefined;
+export type TmdbTasteFields = {
+  genres: string[];
+  themes: string[];
+  moods: string[];
+  directors: string[];
+  actors: string[];
+  language: string | null;
+  overview: string | null;
+  releaseYear: number | null;
+};
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -25,6 +35,21 @@ function usable(value: string) {
 function providerId(provider: string, payload: ProviderPayload, fallback: string) {
   const id = payload?.tmdbId ?? payload?.imdbId ?? payload?.tvmazeId;
   return `${provider}:${typeof id === 'string' || typeof id === 'number' ? id : fallback}`;
+}
+
+export function tmdbTasteFields(payload: ProviderPayload): TmdbTasteFields {
+  const releaseYear = typeof payload?.releaseYear === 'number' && Number.isInteger(payload.releaseYear)
+    ? payload.releaseYear : null;
+  return {
+    genres: strings(payload?.genres),
+    themes: strings(payload?.themes),
+    moods: [],
+    directors: strings(payload?.directors),
+    actors: strings(payload?.actors),
+    language: typeof payload?.language === 'string' ? payload.language : null,
+    overview: typeof payload?.overview === 'string' ? payload.overview : null,
+    releaseYear,
+  };
 }
 
 function normalizedFieldValues(value: unknown) {
@@ -51,7 +76,7 @@ export function mediaFeatureSources(
   return {
     genres: sourceForFeatureField(values.genres, tmdb?.genres, omdb?.genres),
     themes: sourceForFeatureField(values.themes, tmdb?.themes, null),
-    moods: 'watchify',
+    moods: 'catalog',
     directors: sourceForFeatureField(values.directors, tmdb?.directors, omdb?.directors),
     actors: sourceForFeatureField(values.actors, tmdb?.actors, omdb?.actors),
     language: sourceForFeatureField(values.language ? [values.language] : [], tmdb?.language, omdb?.language),
@@ -109,10 +134,9 @@ export function providerFeatureAssignments(
   for (const [provider, payload, field] of [
     ['tmdb', tmdb, 'themes'],
     ['tmdb', tmdb, 'overview'],
-    ['tvmaze', tvmaze, 'summary'],
   ] as const) {
     const rawThemes = field === 'themes' ? strings(payload?.themes) : [];
-    const overviewField = field === 'summary' ? 'summary' : field === 'overview' ? 'overview' : null;
+    const overviewField = field === 'overview' ? 'overview' : null;
     const overviewValue = overviewField ? payload?.[overviewField] : null;
     const overview = typeof overviewValue === 'string' ? overviewValue : '';
     for (const theme of classifyStoryFeatures(rawThemes, overview)) {
@@ -120,6 +144,7 @@ export function providerFeatureAssignments(
       add(provider, payload, 'theme', field, [theme.displayLabel], method === 'normalization' ? 0.7 : 0.62, method);
     }
   }
+  // TVmaze plot summaries remain available in title detail; they are not preference evidence after the grouped holdout ablation.
 
   return result;
 }

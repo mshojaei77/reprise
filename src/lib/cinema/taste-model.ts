@@ -1,8 +1,9 @@
 import { classifyStoryFeatures } from './story-themes';
 
-export const TASTE_PROFILE_VERSION = 'multi-interest-taste-v5-evaluated';
+export const TASTE_PROFILE_VERSION = 'multi-interest-taste-v8-provider-ablation';
 export const POSITIVE_RATING_ALPHA = 0.1;
 export const DEFAULT_SPECIFICITY_DAMPING = 0.5;
+export const DEFAULT_COMPLEMENTARY_PROVIDER_WEIGHT = 0.4;
 export const FEATURE_SCHEMA_VERSION = 'cinema-features-v2';
 
 export type TasteDimension =
@@ -77,7 +78,7 @@ export type TasteEvidence = {
 type FeatureSource = Omit<TasteEvidence, 'rating'> & { rating?: number | null };
 type RatedEvidence = TasteEvidence & { rating: number };
 type RatedEvidenceWeight = { item: RatedEvidence; weight: number };
-type RatedFeatureEvidence = RatedEvidenceWeight & { feature: TasteFeature };
+type RatedFeatureEvidence = RatedEvidenceWeight & { feature: TasteFeature; sourceConfidence: number };
 
 export type ExplicitTastePreference = {
   dimension: TasteDimension;
@@ -104,6 +105,7 @@ export type FeatureEvidence = TasteFeature & {
   negativeRatingRate: number | null;
   adjustedPositiveRate: number | null;
   featureSpecificity: number;
+  sourceConfidence: number;
   sourceEvidence: FeatureProvenance[];
   average: number | null;
   adjustedAverage: number | null;
@@ -121,6 +123,7 @@ export type TasteProfile = {
   version: typeof TASTE_PROFILE_VERSION;
   ratingAlpha: number;
   specificityDamping: number;
+  complementaryProviderWeight: number;
   baseline: number | null;
   ratedCount: number;
   effectiveRatedSupport: number;
@@ -150,7 +153,7 @@ export type TasteCandidateScore = {
   reasons: string[];
 };
 
-const priorStrength = 1;
+const priorStrength = 0.5;
 const breadthSaturation = 12;
 const placeholderFeatures = new Set(['', 'n/a', 'na', 'unknown', 'not available', 'undefined', 'null']);
 const validRatings = (rating: number | null): rating is number =>
@@ -324,6 +327,19 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
 
+function featureSourceConfidence(feature: TasteFeature, complementaryProviderWeight: number) {
+  const providerWeight = (provider: string) => {
+    if (provider === 'tmdb') return 1;
+    if (provider === 'omdb' || provider === 'tvmaze') return complementaryProviderWeight;
+    if (provider === 'catalog') return 0.85;
+    if (provider === 'watchify') return 0.6;
+    return 0.65;
+  };
+  return Math.max(0, ...(feature.provenance ?? []).map(source => {
+    return source.confidence * providerWeight(source.sourceProvider);
+  }));
+}
+
 export function positiveRatingWeight(rating: number, alpha = POSITIVE_RATING_ALPHA) {
   if (!Number.isFinite(alpha) || alpha < 0 || alpha > 0.2) {
     throw new RangeError('Positive rating alpha must be between 0 and 0.2.');
@@ -336,10 +352,14 @@ export function buildTasteProfile(
   prior = priorStrength,
   ratingAlpha = POSITIVE_RATING_ALPHA,
   specificityDamping = DEFAULT_SPECIFICITY_DAMPING,
+  complementaryProviderWeight = DEFAULT_COMPLEMENTARY_PROVIDER_WEIGHT,
 ): TasteProfile {
   if (!Number.isFinite(prior) || prior < 0) throw new RangeError('Taste prior must be nonnegative.');
   if (!Number.isFinite(specificityDamping) || specificityDamping < 0 || specificityDamping > 1) {
     throw new RangeError('Specificity damping must be between 0 and 1.');
+  }
+  if (!Number.isFinite(complementaryProviderWeight) || complementaryProviderWeight < 0 || complementaryProviderWeight > 1) {
+    throw new RangeError('Complementary provider weight must be between 0 and 1.');
   }
   positiveRatingWeight(8, ratingAlpha);
   const unique = [...new Map(evidence.map(item => [item.mediaId, item])).values()];
@@ -356,14 +376,15 @@ export function buildTasteProfile(
     : 0;
   const buckets = new Map<string, {
     feature: TasteFeature;
-    items: Array<{ item: TasteEvidence; weight: number; feature: TasteFeature }>;
+    items: Array<{ item: TasteEvidence; weight: number; feature: TasteFeature; sourceConfidence: number }>;
   }>();
 
   for (const item of unique) {
     for (const feature of titleFeatures(item)) {
       const key = featureKey(feature);
       const bucket = buckets.get(key) ?? { feature, items: [] };
-      bucket.items.push({ item, weight: weights.get(item.mediaId) ?? 1, feature });
+      const sourceConfidence = featureSourceConfidence(feature, complementaryProviderWeight);
+      bucket.items.push({ item, weight: weights.get(item.mediaId) ?? 1, feature, sourceConfidence });
       buckets.set(key, bucket);
     }
   }
@@ -389,8 +410,9 @@ export function buildTasteProfile(
     const independentPositiveSupport = positive.reduce((sum, entry) => sum + entry.weight, 0);
     const weightedPositiveSupport = positive.reduce((sum, entry) =>
       sum + entry.weight * positiveRatingWeight(entry.item.rating, ratingAlpha), 0);
-    const effectivePositiveSupport = weightedPositiveSupport;
-    const effectiveNegativeSupport = negative.reduce((sum, entry) => sum + entry.weight, 0);
+    const effectivePositiveSupport = positive.reduce((sum, entry) =>
+      sum + entry.weight * entry.sourceConfidence * positiveRatingWeight(entry.item.rating, ratingAlpha), 0);
+    const effectiveNegativeSupport = negative.reduce((sum, entry) => sum + entry.weight * entry.sourceConfidence, 0);
     const confidence = ratedWeight / (ratedWeight + prior || 1);
     const affinitySignal = relativeAffinity === null ? 0 : clamp(relativeAffinity / 3, -1, 1);
     const positiveRatingRate = ratedItems.length ? positive.length / ratedItems.length : null;
@@ -401,16 +423,21 @@ export function buildTasteProfile(
     const featureSpecificity = ratedWeight && effectiveRatedSupport > 0
       ? clamp(Math.log((effectiveRatedSupport + 1) / (ratedWeight + 1)) / Math.log(effectiveRatedSupport + 1), 0, 1)
       : 0;
+    const sourceConfidence = totalWeight
+      ? items.reduce((sum, entry) => sum + entry.weight * entry.sourceConfidence, 0) / totalWeight
+      : 0;
     const specificityWeight = 1 - specificityDamping * (1 - featureSpecificity);
-    const positiveBreadth = clamp(Math.log1p(weightedPositiveSupport) / Math.log1p(breadthSaturation), 0, 1);
+    const positiveBreadth = clamp(Math.log1p(effectivePositiveSupport) / Math.log1p(breadthSaturation), 0, 1);
     const negativeBreadth = clamp(Math.log1p(effectiveNegativeSupport) / Math.log1p(breadthSaturation), 0, 1);
     const positiveLift = adjustedPositiveRate === null ? 0
       : clamp((adjustedPositiveRate - baselinePositiveRate) / Math.max(0.2, 1 - baselinePositiveRate), 0, 1);
     const negativeLift = negativeRatingRate === null ? 0
       : clamp((negativeRatingRate - (1 - baselinePositiveRate)) / Math.max(0.2, baselinePositiveRate), 0, 1);
-    const positiveStrength = clamp((0.45 * positiveBreadth + 0.3 * Math.max(0, affinitySignal) + 0.25 * positiveLift) *
+    const positiveStrength = clamp((0.45 * positiveBreadth +
+      sourceConfidence * (0.3 * Math.max(0, affinitySignal) + 0.25 * positiveLift)) *
       confidence * specificityWeight, 0, 1);
-    const negativeStrength = clamp((0.55 * negativeBreadth + 0.3 * Math.max(0, -affinitySignal) + 0.15 * negativeLift) *
+    const negativeStrength = clamp((0.55 * negativeBreadth +
+      sourceConfidence * (0.3 * Math.max(0, -affinitySignal) + 0.15 * negativeLift)) *
       confidence * specificityWeight, 0, 1);
     const groups = new Set<string>();
     const representatives = positive.slice().sort((a, b) => b.weight - a.weight ||
@@ -442,6 +469,7 @@ export function buildTasteProfile(
       negativeRatingRate: negativeRatingRate === null ? null : Math.round(negativeRatingRate * 1000) / 1000,
       adjustedPositiveRate: adjustedPositiveRate === null ? null : Math.round(adjustedPositiveRate * 1000) / 1000,
       featureSpecificity: Math.round(featureSpecificity * 1000) / 1000,
+      sourceConfidence: Math.round(sourceConfidence * 1000) / 1000,
       sourceEvidence,
       average: average === null ? null : Math.round(average * 100) / 100,
       adjustedAverage: adjustedAverage === null ? null : Math.round(adjustedAverage * 100) / 100,
@@ -465,6 +493,7 @@ export function buildTasteProfile(
     version: TASTE_PROFILE_VERSION,
     ratingAlpha,
     specificityDamping,
+    complementaryProviderWeight,
     baseline: baseline === null ? null : Math.round(baseline * 100) / 100,
     ratedCount: rated.length,
     effectiveRatedSupport: Math.round(effectiveRatedSupport * 1000) / 1000,

@@ -5,7 +5,7 @@ import { getDatabase } from '@/lib/db/connection';
 import { explicitPreferences, signals } from './personal';
 import { buildTasteProfile } from './taste-model';
 import { buildStoryInterests } from './story-themes';
-import { mediaFeatureSources, providerFeatureAssignments } from './provider-features';
+import { providerFeatureAssignments, tmdbTasteFields } from './provider-features';
 
 export const profileRevision = cache(async (profile: string) => {
   const result = await getDatabase()?.execute<{ revision: string }>(sql`
@@ -52,7 +52,11 @@ const loadTaste = revisionCache(async profile => {
       ...item, mediaId: item.id, rating: item.state.rating, favorite: item.state.favorite,
       liked: item.state.liked, wouldRecommend: item.state.wouldRecommend, notInterested: item.state.notInterested,
       collectionId: collectionId(item.providerPayload),
-      featureSources: mediaFeatureSources(item, item.providerPayload, item.omdbPayload),
+      ...tmdbTasteFields(item.providerPayload),
+      featureSources: {
+        genres: 'tmdb', themes: 'tmdb', moods: 'catalog', directors: 'tmdb', actors: 'tmdb',
+        language: 'tmdb', overview: 'tmdb',
+      },
       featureAssignments: providerFeatureAssignments(item.id, item.providerPayload, item.omdbPayload, item.tvmazePayload),
     })));
   const storyInterests = buildStoryInterests(history.filter(item => !item.state.hidden).map(item => ({
@@ -62,8 +66,8 @@ const loadTaste = revisionCache(async profile => {
     favorite: item.state.favorite,
     liked: item.state.liked,
     notInterested: item.state.notInterested,
-    themes: item.themes,
-    overview: item.overview,
+    themes: tmdbTasteFields(item.providerPayload).themes,
+    overview: tmdbTasteFields(item.providerPayload).overview,
     parentSeriesId: item.parentSeriesId,
     collectionId: collectionId(item.providerPayload),
     posterUrl: item.posterUrl,

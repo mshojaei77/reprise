@@ -1,7 +1,7 @@
 import { Pool } from 'pg';
 import { databaseUrl } from '../src/lib/db/url';
 import { evaluateHeldoutRatings, chronologicalHoldout, groupedChronologicalHoldout } from '../src/lib/cinema/recommendation-evaluation';
-import { mediaFeatureSources, providerFeatureAssignments } from '../src/lib/cinema/provider-features';
+import { providerFeatureAssignments, tmdbTasteFields } from '../src/lib/cinema/provider-features';
 import type { DatedTasteEvidence } from '../src/lib/cinema/recommendation-evaluation';
 
 type ArchiveRow = {
@@ -46,6 +46,10 @@ function evaluate(training: DatedTasteEvidence[], holdout: DatedTasteEvidence[])
       specificityDamping,
       metrics: evaluateHeldoutRatings(training, holdout, [0.1], 1, specificityDamping).quantityFirst[0].metrics,
     })),
+    complementaryProviderWeightSensitivity: [0, 0.2, 0.4, 0.6, 0.8, 1].map(complementaryProviderWeight => ({
+      complementaryProviderWeight,
+      metrics: evaluateHeldoutRatings(training, holdout, [0.1], 1, 0.5, complementaryProviderWeight).quantityFirst[0].metrics,
+    })),
   };
 }
 
@@ -89,27 +93,76 @@ async function main() {
       notInterested: false,
       kind: row.kind === 'movie' || row.kind === 'series' || row.kind === 'season' || row.kind === 'episode' ? row.kind : undefined,
       sourceType: row.source_type,
-      language: row.language,
-      releaseYear: row.release_year,
-      genres: row.genres,
-      themes: row.themes,
-      moods: row.moods,
-      directors: row.directors,
-      actors: row.actors,
-      overview: row.overview,
       parentSeriesId: row.parent_series_id,
       collectionId: typeof row.tmdb_payload?.collection === 'object' && row.tmdb_payload.collection !== null
         ? String((row.tmdb_payload.collection as Record<string, unknown>).id ?? '') || null : null,
-      featureSources: mediaFeatureSources(row, row.tmdb_payload, row.omdb_payload),
+      ...tmdbTasteFields(row.tmdb_payload),
+      featureSources: {
+        genres: 'tmdb', themes: 'tmdb', moods: 'catalog', directors: 'tmdb', actors: 'tmdb',
+        language: 'tmdb', overview: 'tmdb',
+      },
       featureAssignments: providerFeatureAssignments(row.media_id, row.tmdb_payload, row.omdb_payload, row.tvmaze_payload),
     })) as DatedTasteEvidence[];
+    const tmdbOnlyEvidence = result.rows.map((row, index) => ({
+      ...evidence[index],
+      featureAssignments: providerFeatureAssignments(row.media_id, row.tmdb_payload, null, null),
+    })) as DatedTasteEvidence[];
+    const externalAssignments = result.rows.map(row => providerFeatureAssignments(
+      row.media_id, row.tmdb_payload, row.omdb_payload, row.tvmaze_payload,
+    ).filter(assignment => assignment.sourceProvider !== 'tmdb'));
+    const tmdbPlusExternalThemes = tmdbOnlyEvidence.map((item, index) => ({
+      ...item,
+      featureAssignments: [
+        ...(item.featureAssignments ?? []),
+        ...externalAssignments[index].filter(assignment => assignment.dimension === 'theme'),
+      ],
+    }));
+    const tmdbPlusExternalMetadata = tmdbOnlyEvidence.map((item, index) => ({
+      ...item,
+      featureAssignments: [
+        ...(item.featureAssignments ?? []),
+        ...externalAssignments[index].filter(assignment => assignment.dimension !== 'theme'),
+      ],
+    }));
+    const featureSignature = (item: DatedTasteEvidence) => (item.featureAssignments ?? [])
+      .map(assignment => [assignment.dimension, assignment.value, assignment.sourceProvider, assignment.sourceField,
+        assignment.sourceReference, assignment.confidence, assignment.relevanceStrength, assignment.extractionMethod].join('/'))
+      .sort().join('|');
     const chronological = chronologicalHoldout(evidence);
     const grouped = groupedChronologicalHoldout(evidence);
+    const tmdbChronological = chronologicalHoldout(tmdbOnlyEvidence);
+    const tmdbGrouped = groupedChronologicalHoldout(tmdbOnlyEvidence);
+    const defaultMetrics = (training: DatedTasteEvidence[], holdout: DatedTasteEvidence[]) =>
+      evaluateHeldoutRatings(training, holdout, [0.1]).quantityFirst[0].metrics;
     console.log(JSON.stringify({
       scope: 'held-out rated titles only; unrated catalog titles are not treated as negatives; does not measure candidate retrieval recall',
       datedRatedTitles: evidence.length,
       chronological: evaluate(chronological.training, chronological.holdout),
       groupedSeriesAndFranchise: evaluate(grouped.training, grouped.holdout),
+      complementaryProviderFeatureAblation: {
+        inputAudit: {
+          externalThemeAssignments: externalAssignments.reduce((sum, items) =>
+            sum + items.filter(item => item.dimension === 'theme').length, 0),
+          titlesWithEquivalentMetadataFeatureSets: evidence.filter((item, index) =>
+            featureSignature(item) === featureSignature(tmdbPlusExternalMetadata[index])).length,
+        },
+        chronological: {
+          tmdbOnly: defaultMetrics(tmdbChronological.training, tmdbChronological.holdout),
+          tmdbPlusExternalThemes: defaultMetrics(
+            chronologicalHoldout(tmdbPlusExternalThemes).training, chronologicalHoldout(tmdbPlusExternalThemes).holdout),
+          tmdbPlusExternalMetadata: defaultMetrics(
+            chronologicalHoldout(tmdbPlusExternalMetadata).training, chronologicalHoldout(tmdbPlusExternalMetadata).holdout),
+          tmdbOmdbTvmaze: defaultMetrics(chronological.training, chronological.holdout),
+        },
+        groupedSeriesAndFranchise: {
+          tmdbOnly: defaultMetrics(tmdbGrouped.training, tmdbGrouped.holdout),
+          tmdbPlusExternalThemes: defaultMetrics(
+            groupedChronologicalHoldout(tmdbPlusExternalThemes).training, groupedChronologicalHoldout(tmdbPlusExternalThemes).holdout),
+          tmdbPlusExternalMetadata: defaultMetrics(
+            groupedChronologicalHoldout(tmdbPlusExternalMetadata).training, groupedChronologicalHoldout(tmdbPlusExternalMetadata).holdout),
+          tmdbOmdbTvmaze: defaultMetrics(grouped.training, grouped.holdout),
+        },
+      },
     }));
   } finally {
     await pool.end();
