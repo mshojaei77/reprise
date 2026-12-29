@@ -25,6 +25,7 @@ export type TasteDimension =
   | 'animeDemographic';
 
 export type PreferenceState = 'strong' | 'interested' | 'neutral' | 'less' | 'excluded';
+export type PreferenceHorizon = 'long_term' | 'aspirational' | 'temporary';
 
 export type FeatureAssignmentInput = {
   dimension: TasteDimension;
@@ -84,7 +85,15 @@ export type ExplicitTastePreference = {
   dimension: TasteDimension;
   value: string;
   state: PreferenceState;
+  horizon?: PreferenceHorizon;
+  expiresAt?: Date | null;
 };
+
+export function activeTastePreferences<T extends ExplicitTastePreference>(
+  preferences: readonly T[], now = new Date(),
+): T[] {
+  return preferences.filter(item => !item.expiresAt || item.expiresAt.getTime() > now.getTime());
+}
 
 export type FeatureEvidence = TasteFeature & {
   count: number;
@@ -554,9 +563,10 @@ export function scoreTasteCandidate(
       excludedBy.push(`${preference.dimension}:${preference.value}`);
       continue;
     }
-    if (preference.state === 'strong') explicit += 1.25;
-    else if (preference.state === 'interested') explicit += 0.65;
-    else if (preference.state === 'less') explicit -= 0.55;
+    const horizonWeight = preference.horizon === 'aspirational' ? 0.5 : 1;
+    if (preference.state === 'strong') explicit += 1.25 * horizonWeight;
+    else if (preference.state === 'interested') explicit += 0.65 * horizonWeight;
+    else if (preference.state === 'less') explicit -= 0.55 * horizonWeight;
     if (preference.state !== 'neutral') preferenceMatches.push(`${preference.dimension}:${preference.value}`);
     const learnedFeature = index.get(key)?.feature;
     if (learnedFeature?.positiveStrength) matchingInterests.push(key);

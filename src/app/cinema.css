@@ -275,7 +275,8 @@ body { background: var(--cinema); color: var(--ivory); }
 .taste-preference-option label input { accent-color: var(--champagne); }
 .taste-preference-option label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .taste-preference-option label small { grid-column: 2; color: var(--muted); font-size: .68rem; }
-.taste-preference-option select { max-width: 128px; padding: .35rem; border: 1px solid var(--line); border-radius: 5px; background: var(--cinema); color: var(--ivory); font-size: .7rem; }
+.taste-preference-controls { display:grid; gap:.3rem; }
+.taste-preference-option select { width:100%; max-width:160px; padding:.35rem; border:1px solid var(--line); border-radius:5px; background:var(--cinema); color:var(--ivory); font-size:.7rem; }
 .taste-preference-empty { grid-column: 1 / -1; }
 .taste-interest-chips { display: flex; flex-wrap: wrap; gap: .45rem; }
 .taste-interest-chip { display: grid; gap: .12rem; border: 1px solid #38e6a34d; border-radius: 999px; padding: .38rem .72rem; color: var(--ivory); font-size: .85rem; }

@@ -32,6 +32,7 @@ type EventInput = Parameters<typeof appendInteractions>[2][number];
 type TastePreferenceInput = typeof tastePreferences.$inferInsert;
 const preferenceDimensions = new Set(['genre', 'subgenre', 'theme', 'combination', 'mediaType', 'language', 'era', 'creator']);
 const preferenceStates = new Set(['strong', 'interested', 'neutral', 'less', 'excluded']);
+const preferenceHorizons = new Set(['long_term', 'aspirational', 'temporary']);
 const signalEvents = {
   liked: ['liked', 'like_removed'],
   loved: ['favorite_added', 'favorite_removed'],
@@ -446,16 +447,21 @@ export async function saveTastePreferences(_: Feedback, form: FormData): Promise
     const dimension = typeof preference.dimension === 'string' ? preference.dimension : '';
     const value = typeof preference.value === 'string' ? preference.value.trim() : '';
     const state = typeof preference.state === 'string' ? preference.state : '';
-    if (!preferenceDimensions.has(dimension) || !preferenceStates.has(state) ||
+    const horizon = typeof preference.horizon === 'string' ? preference.horizon : 'long_term';
+    if (!preferenceDimensions.has(dimension) || !preferenceStates.has(state) || !preferenceHorizons.has(horizon) ||
         !value || value.length > 120 || /[\u0000-\u001f]/.test(value)) {
       return { message: 'A preference entry is invalid.', error: true };
     }
     const key = `${dimension}:${value.toLocaleLowerCase('en-US')}`;
+    const expiresAt = horizon === 'aspirational' ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+      : horizon === 'temporary' ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) : null;
     normalized.set(key, {
       profileId: profile,
       dimension: dimension as TastePreferenceInput['dimension'],
       value,
       state: state as TastePreferenceInput['state'],
+      horizon: horizon as TastePreferenceInput['horizon'],
+      expiresAt,
       updatedAt: new Date(),
     });
   }
@@ -513,19 +519,22 @@ export async function saveFeatureFeedback(
         if (option) requested.set(key, option);
       }
       if (!requested.size) throw new Error('No matching title traits');
-      const current = await tx.select({ dimension: tastePreferences.dimension, value: tastePreferences.value, state: tastePreferences.state })
+      const current = await tx.select({ dimension: tastePreferences.dimension, value: tastePreferences.value,
+        state: tastePreferences.state, expiresAt: tastePreferences.expiresAt })
         .from(tastePreferences).where(eq(tastePreferences.profileId, profile));
-      const currentByKey = new Map(current.map(item => [`${item.dimension}:${item.value.toLocaleLowerCase('en-US')}`, item]));
+      const currentByKey = new Map(current.filter(item => !item.expiresAt || item.expiresAt.getTime() > Date.now())
+        .map(item => [`${item.dimension}:${item.value.toLocaleLowerCase('en-US')}`, item]));
       const state: TastePreferenceInput['state'] = mode === 'more' ? 'interested' : 'less';
       let saved = 0;
       let excluded = 0;
       for (const [key, option] of requested) {
         if (currentByKey.get(key)?.state === 'excluded') { excluded += 1; continue; }
         await tx.insert(tastePreferences).values({
-          profileId: profile, dimension: option.dimension, value: option.value, state, updatedAt: new Date(),
+          profileId: profile, dimension: option.dimension, value: option.value, state,
+          horizon: 'long_term', expiresAt: null, updatedAt: new Date(),
         }).onConflictDoUpdate({
           target: [tastePreferences.profileId, tastePreferences.dimension, tastePreferences.value],
-          set: { state, updatedAt: new Date() },
+          set: { state, horizon: 'long_term', expiresAt: null, updatedAt: new Date() },
         });
         saved += 1;
       }

@@ -3,7 +3,7 @@ import { cache } from 'react';
 import { sql } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
 import { explicitPreferences, signals } from './personal';
-import { buildTasteProfile } from './taste-model';
+import { activeTastePreferences, buildTasteProfile } from './taste-model';
 import { buildStoryInterests } from './story-themes';
 import { providerFeatureAssignments, tmdbTasteFields } from './provider-features';
 
@@ -11,8 +11,9 @@ export const profileRevision = cache(async (profile: string) => {
   const result = await getDatabase()?.execute<{ revision: string }>(sql`
     SELECT concat_ws(':',
       (SELECT count(*) || '/' || coalesce(sum(sequence), 0) FROM interaction_events WHERE profile_id = ${profile}),
-      (SELECT md5(coalesce(string_agg(dimension || '/' || value || '/' || state, ',' ORDER BY dimension, value), ''))
-        FROM taste_preferences WHERE profile_id = ${profile}),
+      (SELECT md5(coalesce(string_agg(dimension || '/' || value || '/' || state || '/' || horizon || '/' || coalesce(expires_at::text, ''), ',' ORDER BY dimension, value), ''))
+        FROM taste_preferences WHERE profile_id = ${profile}
+          AND (expires_at IS NULL OR expires_at > now())),
       (SELECT count(*) || '/' || coalesce(sum(xmin::text::bigint), 0) FROM media),
       (SELECT count(*) || '/' || coalesce(sum(xmin::text::bigint), 0) FROM media_provider_metadata WHERE provider IN ('tmdb','omdb','trakt','tvmaze')),
       (SELECT count(*) || '/' || coalesce(sum(xmin::text::bigint), 0) FROM media_embeddings)
@@ -45,7 +46,8 @@ export function collectionId(payload: Record<string, unknown> | null) {
 }
 
 const loadTaste = revisionCache(async profile => {
-  const [history, preferences] = await Promise.all([signals(profile), explicitPreferences(profile)]);
+  const [history, savedPreferences] = await Promise.all([signals(profile), explicitPreferences(profile)]);
+  const preferences = activeTastePreferences(savedPreferences);
   const taste = buildTasteProfile(history.filter(item =>
     !item.state.hidden && !item.state.tasteExcluded &&
     (item.state.rating !== null || item.state.favorite || item.state.liked || item.state.notInterested))

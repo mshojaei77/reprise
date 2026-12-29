@@ -169,6 +169,13 @@
       "when": 1798574789041,
       "tag": "0023_slim_reaper",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798578340043,
+      "tag": "0024_add_taste_preference_horizon",
+      "breakpoints": true
     }
   ]
 }

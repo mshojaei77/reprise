@@ -13,6 +13,7 @@ import { Panel, Shelf } from '@/components/cinema/ui';
 import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 import { TastePreferenceEditor } from '@/components/cinema/taste-preference-editor';
 import { textualTasteStatements } from '@/lib/cinema/textual-taste';
+import { activeTastePreferences } from '@/lib/cinema/taste-model';
 
 export default async function Taste({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const profile = await activeProfile();
@@ -32,7 +33,9 @@ async function TastePreferences({ profile }: { profile: string }) {
   const [history, saved, isPersonal, reviewed] = await Promise.all([
     signals(profile), explicitPreferences(profile), isPersonalAccount(profile), tastePreferencesReviewed(profile),
   ]);
-  const current = saved.map(item => ({ dimension: item.dimension, value: item.value, state: item.state }));
+  const current = activeTastePreferences(saved)
+    .map(item => ({ dimension: item.dimension, value: item.value, state: item.state,
+      horizon: item.horizon, expiresAt: item.expiresAt }));
   const initial = initialPreferenceReview(current, reviewed, isPersonal);
   const options = combinePreferenceOptions(initial, history.filter(item => !item.state.tasteExcluded));
   const showSuggestions = isPersonal && !reviewed && !saved.length;

@@ -29,6 +29,8 @@ export const tastePreferences = pgTable('taste_preferences', {
   dimension: text('dimension').$type<'genre' | 'subgenre' | 'theme' | 'combination' | 'mediaType' | 'language' | 'era' | 'creator'>().notNull(),
   value: text('value').notNull(),
   state: text('state').$type<'strong' | 'interested' | 'neutral' | 'less' | 'excluded'>().notNull(),
+  horizon: text('horizon').$type<'long_term' | 'aspirational' | 'temporary'>().notNull().default('long_term'),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
@@ -36,6 +38,8 @@ export const tastePreferences = pgTable('taste_preferences', {
   check('taste_preferences_dimension', sql`${table.dimension} IN ('genre', 'subgenre', 'theme', 'combination', 'mediaType', 'language', 'era', 'creator')`),
   check('taste_preferences_value_not_empty', sql`length(trim(${table.value})) BETWEEN 1 AND 120`),
   check('taste_preferences_state', sql`${table.state} IN ('strong', 'interested', 'neutral', 'less', 'excluded')`),
+  check('taste_preferences_horizon', sql`${table.horizon} IN ('long_term', 'aspirational', 'temporary')`),
+  check('taste_preferences_expiry', sql`(${table.horizon} = 'long_term') = (${table.expiresAt} IS NULL)`),
   index('taste_preferences_profile_state').on(table.profileId, table.state),
 ]);
 

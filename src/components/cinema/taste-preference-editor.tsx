@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { useActionState } from 'react';
 import { saveTastePreferences, type Feedback } from '@/lib/cinema/actions';
-import type { ExplicitTastePreference, PreferenceState } from '@/lib/cinema/taste-model';
+import type { ExplicitTastePreference, PreferenceHorizon, PreferenceState } from '@/lib/cinema/taste-model';
 import type { PreferenceOption } from '@/lib/cinema/preference-catalog';
 import { preferenceKey } from '@/lib/cinema/preference-catalog';
 
@@ -19,7 +19,9 @@ export function TastePreferenceEditor({ options, initial }: {
   options: PreferenceOption[];
   initial: ExplicitTastePreference[];
 }) {
-  const [values, setValues] = useState(() => new Map(initial.map(item => [preferenceKey(item), item.state])));
+  const [values, setValues] = useState(() => new Map(initial.map(item => [preferenceKey(item), {
+    state: item.state, horizon: item.horizon ?? 'long_term',
+  }])));
   const [query, setQuery] = useState('');
   const [result, submit, pending] = useActionState(saveTastePreferences, { message: '' } satisfies Feedback);
   const visible = useMemo(() => {
@@ -32,15 +34,15 @@ export function TastePreferenceEditor({ options, initial }: {
     });
   }, [options, query, values]);
   const selected = options.flatMap(option => {
-    const state = values.get(preferenceKey(option));
-    return state ? [{ dimension: option.dimension, value: option.value, state }] : [];
+    const preference = values.get(preferenceKey(option));
+    return preference ? [{ dimension: option.dimension, value: option.value, ...preference }] : [];
   });
 
-  function setPreference(option: PreferenceOption, state: PreferenceState | null) {
+  function setPreference(option: PreferenceOption, preference: { state: PreferenceState; horizon: PreferenceHorizon } | null) {
     const key = preferenceKey(option);
     setValues(current => {
       const next = new Map(current);
-      if (state) next.set(key, state);
+      if (preference) next.set(key, preference);
       else next.delete(key);
       return next;
     });
@@ -51,22 +53,29 @@ export function TastePreferenceEditor({ options, initial }: {
     <label className="taste-preference-search">Find a genre, story, creator, language or era
       <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search interests" />
     </label>
-    <p className="cinema-meta">{selected.length} selected · Changes affect recommendations after you save. Your ratings remain unchanged.</p>
+    <p className="cinema-meta">{selected.length} selected · Long-term interests persist; aspirational interests expire after 30 days and temporary interests after 7. Your ratings remain unchanged.</p>
     <div className="taste-preference-list">
       {visible.map(option => {
         const key = preferenceKey(option);
-        const state = values.get(key);
+        const preference = values.get(key);
         return <div className="taste-preference-option" key={key}>
           <label>
-            <input type="checkbox" checked={Boolean(state)} onChange={event =>
-              setPreference(option, event.currentTarget.checked ? 'interested' : null)} />
+            <input type="checkbox" checked={Boolean(preference)} onChange={event =>
+              setPreference(option, event.currentTarget.checked ? { state: 'interested', horizon: 'long_term' } : null)} />
             <span>{option.value}</span>
             <small>{option.group}</small>
           </label>
-          {state && <select aria-label={`${option.value} preference strength`} value={state}
-            onChange={event => setPreference(option, event.target.value as PreferenceState)}>
-            {states.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>}
+          {preference && <div className="taste-preference-controls">
+            <select aria-label={`${option.value} preference strength`} value={preference.state}
+              onChange={event => setPreference(option, { ...preference, state: event.target.value as PreferenceState })}>
+              {states.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            <select aria-label={`${option.value} preference duration`} value={preference.horizon}
+              onChange={event => setPreference(option, { ...preference, horizon: event.target.value as PreferenceHorizon })}>
+              <option value="long_term">Long-term</option><option value="aspirational">Explore · 30 days</option>
+              <option value="temporary">Temporary · 7 days</option>
+            </select>
+          </div>}
         </div>;
       })}
       {!visible.length && <p className="taste-preference-empty">No matching interests. Search creators and metadata already in your rated library.</p>}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildTasteProfile,
+  activeTastePreferences,
   classifyCinematicFeatures,
   positiveRatingWeight,
   scoreTasteCandidate,
@@ -176,6 +177,23 @@ describe('multi-interest taste model', () => {
     expect(selected.preferenceMatches).toContain('subgenre:Anime');
     expect(excluded.excluded).toBe(true);
     expect(excluded.excludedBy).toContain('subgenre:Anime');
+  });
+
+  it('weights aspirational preferences lightly and drops expired preferences from the active model', () => {
+    const profile = buildTasteProfile([]);
+    const candidate = { mediaId: 'aspirational-fantasy', genres: ['Fantasy'] };
+    const permanent = scoreTasteCandidate(profile, candidate, [
+      { dimension: 'genre', value: 'Fantasy', state: 'interested', horizon: 'long_term' },
+    ]);
+    const aspirational = scoreTasteCandidate(profile, candidate, [
+      { dimension: 'genre', value: 'Fantasy', state: 'interested', horizon: 'aspirational' },
+    ]);
+    expect(permanent.explicit).toBe(0.65);
+    expect(aspirational.explicit).toBeCloseTo(0.325);
+    expect(activeTastePreferences([
+      { dimension: 'genre', value: 'Fantasy', state: 'interested', horizon: 'temporary', expiresAt: new Date('2026-02-01T00:00:00Z') },
+      { dimension: 'genre', value: 'Drama', state: 'interested', horizon: 'temporary', expiresAt: new Date('2026-02-03T00:00:00Z') },
+    ], new Date('2026-02-02T00:00:00Z')).map(item => item.value)).toEqual(['Drama']);
   });
 
   it('does not present language and media format as learned story interests', () => {

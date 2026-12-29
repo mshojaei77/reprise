@@ -263,7 +263,7 @@ async function loadMatches(profile: string) {
     tasteSnapshot(profile),
   ]);
   const preferences: ExplicitTastePreference[] = snapshot.preferences.map(item => ({
-    dimension: item.dimension, value: item.value, state: item.state,
+    dimension: item.dimension, value: item.value, state: item.state, horizon: item.horizon, expiresAt: item.expiresAt,
   }));
   const { taste } = snapshot;
   const learnedGenres = taste.features.filter(item => item.dimension === 'genre' && item.positiveStrength >= 0.2)
