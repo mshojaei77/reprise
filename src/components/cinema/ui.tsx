@@ -5,6 +5,7 @@ import { artwork, type Params, type State, type Title } from '@/lib/cinema/catal
 import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 import { CardActions, type CardContext } from './card-actions';
 import { SafeImage } from './safe-image';
+import { titleFeatureFeedbackOptions } from '@/lib/cinema/feature-feedback';
 
 export function Hero({ title, label, children, image, posterImage, logoImage, posterFallbackSources = [], backdropFallbackSources = [], logoFallbackSources = [], featured = false, id, mediaId, heading: Heading = 'h1' }: {
   title: string; label?: string; children?: ReactNode; image?: string | null; posterImage?: string | null;
@@ -84,7 +85,8 @@ export async function MediaCard({ title, description, reason, href, state, showF
   const source = image ?? providerImage;
   const content = <>
     <Link className={`cinema-card-artwork${imageIsPosterFallback ? ' poster-fallback' : ''}`}
-      href={href ?? `/catalog/${title.id}`} aria-label={`View ${title.title}${year ? ` (${year})` : ''}`}>
+      href={href ?? `/catalog/${title.id}`} prefetch={false}
+      aria-label={`View ${title.title}${year ? ` (${year})` : ''}`}>
       {source ? <SafeImage alt="" src={source} mediaId={title.id} assetType={wide && title.backdropUrl ? 'backdrop' : 'poster'}
         queuePriority={wide ? 6 : 1}
         fallbackSources={wide ? artworkFallbackSources('backdrop', [{ provider: 'fanart', source: title.fanartBackdropUrl }])
@@ -95,7 +97,7 @@ export async function MediaCard({ title, description, reason, href, state, showF
       <RatingBadge title={title} state={state} />
     </Link>
     <div className="cinema-card-copy">
-      <h3><Link href={href ?? `/catalog/${title.id}`} title={title.title}>{title.title}</Link></h3>
+      <h3><Link href={href ?? `/catalog/${title.id}`} prefetch={false} title={title.title}>{title.title}</Link></h3>
       <span className="cinema-meta">{[year, type].filter(Boolean).join(' · ')}</span>
       {description && <p className="recommendation-reason">{description}</p>}
     </div>
@@ -103,7 +105,9 @@ export async function MediaCard({ title, description, reason, href, state, showF
   return <article className={`cinema-card poster-card${wide ? ' landscape' : ' portrait'}`} data-tone={title.id.charCodeAt(0) % 4}>
     {showFeedback ? <CardActions id={title.id} title={title.title} context={context ?? (state ? 'library' : 'discovery')}
       watched={Boolean(state?.watchCount)} saved={Boolean(state?.watchlisted)} revisit={Boolean(state?.wantsToRewatch)}
-      rating={state?.rating} reason={reason ?? description}>{content}</CardActions> : content}
+      rating={state?.rating} tasteExcluded={state?.tasteExcluded} snoozedUntil={state?.snoozedUntil}
+      featureOptions={titleFeatureFeedbackOptions(title)}
+      reason={reason ?? description}>{content}</CardActions> : content}
   </article>;
 }
 
@@ -140,8 +144,10 @@ export function hrefWith(path: string, params: Params, changes: Record<string, s
 
 export function Pagination({ path, params, page, more }: { path: string; params: Params; page: number; more: boolean }) {
   return (page > 1 || more) && <nav aria-label="Pagination" className="cinema-row">
-    {page > 1 && <Link className="cinema-button" href={hrefWith(path, params, { page: String(page - 1) })}>Previous page</Link>}
+    {page > 1 && <Link className="cinema-button" href={hrefWith(path, params, { page: String(page - 1) })}
+      prefetch={false}>Previous page</Link>}
     <span className="cinema-meta">Page {page}</span>
-    {more && <Link className="cinema-button" href={hrefWith(path, params, { page: String(page + 1) })}>Next page</Link>}
+    {more && <Link className="cinema-button" href={hrefWith(path, params, { page: String(page + 1) })}
+      prefetch={false}>Next page</Link>}
   </nav>;
 }

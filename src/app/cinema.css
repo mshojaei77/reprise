@@ -552,6 +552,11 @@ body { font-family: var(--display); background: #080a0b; }
 }
 
 .cinema-sidebar { scrollbar-width:thin; scrollbar-color:#324039 transparent; }
+.card-taste-feedback { display:grid; gap:.55rem; margin-top:.65rem; padding-top:.65rem; border-top:1px solid var(--line); }
+.card-taste-feedback p { margin:0; color:var(--muted); font-size:.8125rem; }
+.taste-feature-feedback { display:grid; grid-template-columns:repeat(auto-fit,minmax(9rem,1fr)); gap:.35rem; padding:.45rem 0; }
+.taste-feature-feedback label { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:.2rem .4rem; padding:.35rem; border:1px solid var(--line); border-radius:8px; }
+.taste-feature-feedback label small { grid-column:2; color:var(--muted); text-transform:capitalize; }
 .cinema-hero.featured { background-color:var(--art-tone,#101b1a); }
 .cinema-hero.featured::after { position:absolute; inset:0; z-index:-1; content:''; pointer-events:none; background:linear-gradient(20deg,var(--art-tone,transparent),transparent 65%); opacity:.32; }
 .cinema-page .cinema-form input, .cinema-page .cinema-form select { max-width:100%; min-width:0; }

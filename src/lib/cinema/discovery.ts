@@ -69,6 +69,7 @@ export async function personalMatches(profile?: string, depth = 24) {
         eq(interactionState.wantsToRewatch, true),
         eq(interactionState.hidden, true),
         eq(interactionState.notInterested, true),
+        gt(interactionState.snoozedUntil, new Date()),
       ),
     ));
     for (const row of liveStates) ineligible.add(row.id);

@@ -13,6 +13,8 @@ import {
 } from '@/lib/db/schema';
 import { activeProfile } from '@/lib/local-session';
 import { normalizeArtworkSource } from '@/lib/media/artwork-source';
+import { requestRecommendationRefresh } from './discovery';
+import { titleFeatureFeedbackOptions } from './feature-feedback';
 import { effectiveEvent, UUID, viewingKinds } from './catalog';
 import {
   historyConfirmations, historyDecisionChanges, historyUndoItems, type HistoryImportDecision,
@@ -31,6 +33,8 @@ const signalEvents = {
   watchlist: ['watchlist_added', 'watchlist_removed'],
   interested: ['interest_restored', 'not_interested'],
   visible: ['item_unhidden', 'item_hidden'],
+  tasteExcluded: ['taste_signal_excluded', 'taste_signal_included'],
+  snooze: ['recommendation_snoozed', 'recommendation_snooze_cleared'],
 } as const;
 
 function field(form: FormData, key: string) {
@@ -85,6 +89,7 @@ async function reconcileHistory(form: FormData, refresh: boolean): Promise<Feedb
     return { message: 'Select at least one imported title.', error: true };
   }
 
+  let recommendationsChanged = false;
   try {
     const result = await db.transaction(async tx => {
       const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
@@ -143,6 +148,7 @@ async function reconcileHistory(form: FormData, refresh: boolean): Promise<Feedb
           context: { provider, externalId: item.externalId, viewingDateKnown: false },
         }));
         const events = await appendInteractionsInTransaction(tx, profile, inputs);
+        recommendationsChanged = true;
         await tx.insert(personalHistoryConfirmationBatchItems).values(candidates.map((item, index) => ({
           batchId: batch.id,
           profileId: profile,
@@ -209,6 +215,7 @@ async function reconcileHistory(form: FormData, refresh: boolean): Promise<Feedb
         error: false,
       };
     });
+    if (recommendationsChanged) requestRecommendationRefresh(profile);
     if (refresh && !result.error) revalidatePath('/', 'layout');
     return result;
   } catch {
@@ -284,6 +291,7 @@ async function undoHistoryBatch(form: FormData, refresh: boolean): Promise<Feedb
         error: false,
       };
     });
+    if (!result.error) requestRecommendationRefresh(profile);
     if (refresh && !result.error) revalidatePath('/', 'layout');
     return result;
   } catch {
@@ -353,7 +361,11 @@ async function persistInteraction(form: FormData, refresh: boolean): Promise<Fee
   }
   for (const [name, [on, off]] of Object.entries(signalEvents)) {
     const value = field(form, name);
-    if (value === 'on' || value === 'off') events.push(event(value === 'on' ? on : off));
+    if (value === 'on' || value === 'off') {
+      const context = name === 'snooze' && value === 'on'
+        ? { until: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() } : {};
+      events.push(event(value === 'on' ? on : off, context));
+    }
   }
   if (rating) events.push(event('rating_submitted', { rating: Number(rating) }));
   else if (field(form, 'clearRating') === 'on') events.push(event('rating_removed'));
@@ -361,6 +373,7 @@ async function persistInteraction(form: FormData, refresh: boolean): Promise<Fee
   if (!refresh && (events.length !== 1 || viewing || note)) return { message: 'Choose one quick action.', error: true };
   try {
     const saved = await appendInteractions(db, profile, events);
+    requestRecommendationRefresh(profile);
     if (refresh) revalidatePath('/', 'layout');
     return {
       message: alreadyWatched === 'on' ? 'Marked as previously watched; no viewing date or rating was added.' : 'Saved to your cinema archive.',
@@ -393,6 +406,7 @@ export async function undoRecommendationFeedback(_: Feedback, form: FormData): P
       context: { undoOf: existing.id },
       revertsEventId: existing.id,
     }]);
+    requestRecommendationRefresh(profile);
     return { message: 'Undone.' };
   } catch {
     return { message: 'Could not undo that action. Refresh and try again.', error: true };
@@ -448,10 +462,78 @@ export async function saveTastePreferences(_: Feedback, form: FormData): Promise
       await tx.delete(tastePreferences).where(eq(tastePreferences.profileId, profile));
       if (normalized.size) await tx.insert(tastePreferences).values([...normalized.values()]);
     });
+    requestRecommendationRefresh(profile);
     revalidatePath('/', 'layout');
     return { message: 'Your selected interests now shape recommendations. Learned evidence was kept separate.' };
   } catch {
     return { message: 'Could not save your preferences. Refresh and try again.', error: true };
+  }
+}
+
+export async function saveFeatureFeedback(
+  mediaId: string,
+  mode: 'more' | 'less',
+  submitted: unknown,
+): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  if (!profile || !db) return { message: 'Sign in to steer your taste profile.', error: true };
+  if (!UUID.test(mediaId) || !['more', 'less'].includes(mode) ||
+      !Array.isArray(submitted) || submitted.length < 1 || submitted.length > 24) {
+    return { message: 'Choose one or more title traits to save.', error: true };
+  }
+  try {
+    const result = await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      const [title] = await tx.select({
+        genres: media.genres, themes: media.themes, directors: media.directors, actors: media.actors,
+        kind: media.kind, language: media.language, releaseYear: media.releaseYear,
+      }).from(media).where(eq(media.id, mediaId)).limit(1);
+      if (!title) throw new Error('Title unavailable');
+      const valid = new Map(titleFeatureFeedbackOptions(title).map(option => [
+        `${option.dimension}:${option.value.toLocaleLowerCase('en-US')}`, option,
+      ]));
+      const requested = new Map<string, ReturnType<typeof titleFeatureFeedbackOptions>[number]>();
+      for (const item of submitted) {
+        if (!item || typeof item !== 'object') continue;
+        const candidate = item as Record<string, unknown>;
+        const dimension = typeof candidate.dimension === 'string' ? candidate.dimension : '';
+        const value = typeof candidate.value === 'string' ? candidate.value.trim() : '';
+        const key = `${dimension}:${value.toLocaleLowerCase('en-US')}`;
+        const option = valid.get(key);
+        if (option) requested.set(key, option);
+      }
+      if (!requested.size) throw new Error('No matching title traits');
+      const current = await tx.select({ dimension: tastePreferences.dimension, value: tastePreferences.value, state: tastePreferences.state })
+        .from(tastePreferences).where(eq(tastePreferences.profileId, profile));
+      const currentByKey = new Map(current.map(item => [`${item.dimension}:${item.value.toLocaleLowerCase('en-US')}`, item]));
+      const state: TastePreferenceInput['state'] = mode === 'more' ? 'interested' : 'less';
+      let saved = 0;
+      let excluded = 0;
+      for (const [key, option] of requested) {
+        if (currentByKey.get(key)?.state === 'excluded') { excluded += 1; continue; }
+        await tx.insert(tastePreferences).values({
+          profileId: profile, dimension: option.dimension, value: option.value, state, updatedAt: new Date(),
+        }).onConflictDoUpdate({
+          target: [tastePreferences.profileId, tastePreferences.dimension, tastePreferences.value],
+          set: { state, updatedAt: new Date() },
+        });
+        saved += 1;
+      }
+      await tx.update(profiles).set({ tastePreferencesReviewedAt: new Date() }).where(eq(profiles.id, profile));
+      return { saved, excluded };
+    });
+    requestRecommendationRefresh(profile);
+    revalidatePath('/', 'layout');
+    return {
+      message: result.saved
+        ? `Saved ${result.saved} title trait${result.saved === 1 ? '' : 's'} as ${mode === 'more' ? 'interests' : 'less interested'}.${result.excluded ? ' Explicitly excluded traits were left unchanged.' : ''}`
+        : 'Those traits are excluded from Cinema DNA. Change them in your taste profile first.',
+    };
+  } catch {
+    return { message: 'Could not save this feedback. Refresh and try again.', error: true };
   }
 }
 
@@ -484,6 +566,7 @@ export async function editDiary(_: Feedback, form: FormData): Promise<Feedback> 
   });
   try {
     await appendInteractions(db, profile, events);
+    requestRecommendationRefresh(profile);
     revalidatePath('/', 'layout');
     return { message: remove ? 'Viewing entry removed.' : 'Diary entry updated.' };
   } catch {

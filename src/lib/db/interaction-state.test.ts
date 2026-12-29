@@ -113,3 +113,39 @@ describe('interaction projection', () => {
     });
   });
 });
+
+describe('taste-signal exclusions', () => {
+  it('defaults to learning from a title', () => {
+    expect(projectInteractions([]).tasteExcluded).toBe(false);
+  });
+
+  it('keeps a rating while excluding and restoring its taste signal', () => {
+    const state = projectInteractions([
+      event('rating', 'rating_submitted', { context: { rating: 9 } }),
+      event('exclude', 'taste_signal_excluded'),
+    ]);
+    expect(state).toMatchObject({ rating: 9, tasteExcluded: true });
+    expect(projectInteractions([
+      event('exclude', 'taste_signal_excluded'),
+      event('include', 'taste_signal_included'),
+    ]).tasteExcluded).toBe(false);
+  });
+
+  it('undoes an exclusion through the interaction ledger', () => {
+    expect(projectInteractions([
+      event('exclude', 'taste_signal_excluded'),
+      event('undo', 'interaction_reverted', { revertsEventId: 'exclude' }),
+    ]).tasteExcluded).toBe(false);
+  });
+
+  it('stores a temporary snooze and clears it without changing durable taste', () => {
+    const until = '2026-02-01T00:00:00.000Z';
+    expect(projectInteractions([
+      event('snooze', 'recommendation_snoozed', { context: { until } }),
+    ]).snoozedUntil).toEqual(new Date(until));
+    expect(projectInteractions([
+      event('snooze', 'recommendation_snoozed', { context: { until } }),
+      event('clear', 'recommendation_snooze_cleared'),
+    ]).snoozedUntil).toBeNull();
+  });
+});

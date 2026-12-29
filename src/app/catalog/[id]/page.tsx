@@ -20,6 +20,7 @@ import { StreamingAvailability } from '@/components/cinema/streaming-availabilit
 import { parseWatchmodeAvailability } from '@/lib/providers/watchmode';
 import { normalizeArtworkSource } from '@/lib/media/artwork-source';
 import { artworkFallbackSources, rankProviderFieldObservations, resolveProviderField } from '@/lib/providers/resolve-field';
+import { titleFeatureFeedbackOptions } from '@/lib/cinema/feature-feedback';
 
 export const dynamic = 'force-dynamic';
 
@@ -173,7 +174,9 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
         {profile ? <div className="cinema-row">
           <Link className="cinema-button primary" href={`/quick-add?title=${id}`} prefetch={false}><FiPlus /> Log activity</Link>
           <CardActions compact id={id} title={title.title} context="library" watched={Boolean(state?.watchCount)}
-            saved={Boolean(state?.watchlisted)} revisit={Boolean(state?.wantsToRewatch)} rating={state?.rating} />
+            saved={Boolean(state?.watchlisted)} revisit={Boolean(state?.wantsToRewatch)} rating={state?.rating}
+            tasteExcluded={state?.tasteExcluded} snoozedUntil={state?.snoozedUntil}
+            featureOptions={titleFeatureFeedbackOptions(title)} />
         </div> : <Link className="cinema-button primary" href="/profile" prefetch={false}>Sign in to track this title</Link>}
       </Hero>
       <div className="cinema-split"><div className="cinema-stack">
@@ -209,6 +212,7 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
         <Panel title="Ratings and awards">
           <dl className="cinema-metrics">
             {state?.rating !== null && state?.rating !== undefined && <div><dt>Your Watchify rating</dt><dd>{state.rating}/10</dd></div>}
+            {state?.tasteExcluded && <div><dt>Cinema DNA</dt><dd>This rating is kept in your archive and excluded from taste learning.</dd></div>}
             {imdbRating !== null && <div><dt>IMDb community</dt><dd>{imdbRating}/10{imdbVotes !== null ? ' · ' + imdbVotes.toLocaleString() + ' votes' : ''}</dd></div>}
             {title.communityRating !== null && title.communityRating !== undefined && <div>
               <dt>{title.communityRatingProvider?.toUpperCase() ?? 'Community'} rating</dt><dd>{title.communityRating}/10

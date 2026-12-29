@@ -13,7 +13,8 @@ export const interactionKind = pgEnum('interaction_kind', [
   'item_hidden', 'item_unhidden', 'recommendation_impression', 'recommendation_opened',
   'rewatch_intent_submitted', 'rewatch_intent_removed', 'interaction_reverted',
   'liked', 'like_removed', 'would_recommend', 'recommendation_intent_removed', 'watch_abandoned',
-  'watch_date_unknown',
+  'watch_date_unknown', 'taste_signal_excluded', 'taste_signal_included',
+  'recommendation_snoozed', 'recommendation_snooze_cleared',
 ]);
 
 export const profiles = pgTable('profiles', {
@@ -172,6 +173,8 @@ export const interactionState = pgTable('interaction_state', {
   watchlisted: boolean('watchlisted').notNull(),
   notInterested: boolean('not_interested').notNull(),
   hidden: boolean('hidden').notNull(),
+  tasteExcluded: boolean('taste_excluded').notNull().default(false),
+  snoozedUntil: timestamp('snoozed_until', { withTimezone: true }),
   wantsToRewatch: boolean('wants_to_rewatch').notNull(),
   wouldRecommend: boolean('would_recommend').notNull().default(false),
   viewingStatus: text('viewing_status').$type<'started' | 'finished' | 'abandoned'>(),

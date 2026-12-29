@@ -28,7 +28,7 @@ const loadPeople = revisionCache(async profile => {
   const { history, taste } = await tasteSnapshot(profile);
   const credits: PersonCreditEvidence[] = history.flatMap(title => {
     const state = title.state;
-    if (state.hidden || (state.rating === null && !state.favorite && !state.liked && !state.notInterested)) return [];
+    if (state.hidden || state.tasteExcluded || (state.rating === null && !state.favorite && !state.liked && !state.notInterested)) return [];
     const payload = title.providerPayload;
     const castCredits = providerPeople(payload?.castCredits);
     const crewCredits = providerPeople(payload?.crewCredits)

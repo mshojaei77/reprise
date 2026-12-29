@@ -47,7 +47,8 @@ export function collectionId(payload: Record<string, unknown> | null) {
 const loadTaste = revisionCache(async profile => {
   const [history, preferences] = await Promise.all([signals(profile), explicitPreferences(profile)]);
   const taste = buildTasteProfile(history.filter(item =>
-    !item.state.hidden && (item.state.rating !== null || item.state.favorite || item.state.liked || item.state.notInterested))
+    !item.state.hidden && !item.state.tasteExcluded &&
+    (item.state.rating !== null || item.state.favorite || item.state.liked || item.state.notInterested))
     .map(item => ({
       ...item, mediaId: item.id, rating: item.state.rating, favorite: item.state.favorite,
       liked: item.state.liked, wouldRecommend: item.state.wouldRecommend, notInterested: item.state.notInterested,
@@ -59,7 +60,7 @@ const loadTaste = revisionCache(async profile => {
       },
       featureAssignments: providerFeatureAssignments(item.id, item.providerPayload, item.omdbPayload, item.tvmazePayload),
     })));
-  const storyInterests = buildStoryInterests(history.filter(item => !item.state.hidden).map(item => ({
+  const storyInterests = buildStoryInterests(history.filter(item => !item.state.hidden && !item.state.tasteExcluded).map(item => ({
     mediaId: item.id,
     title: item.title,
     rating: item.state.rating,

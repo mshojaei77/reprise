@@ -33,7 +33,7 @@ async function TastePreferences({ profile }: { profile: string }) {
   ]);
   const current = saved.map(item => ({ dimension: item.dimension, value: item.value, state: item.state }));
   const initial = initialPreferenceReview(current, reviewed, isPersonal);
-  const options = combinePreferenceOptions(initial, history);
+  const options = combinePreferenceOptions(initial, history.filter(item => !item.state.tasteExcluded));
   const showSuggestions = isPersonal && !reviewed && !saved.length;
   return <section id="preferences" className="narrow-panel"><Panel title="Refine your taste">
     <p>{showSuggestions ? 'Suggested selections are not saved until you confirm them.' :

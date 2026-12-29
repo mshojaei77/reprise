@@ -22,6 +22,8 @@ export function projectInteractions(events: readonly Event[]) {
     watchlisted: false,
     notInterested: false,
     hidden: false,
+    tasteExcluded: false,
+    snoozedUntil: null as Date | null,
     wantsToRewatch: false,
     wouldRecommend: false,
     viewingStatus: null as 'started' | 'finished' | 'abandoned' | null,
@@ -54,6 +56,15 @@ export function projectInteractions(events: readonly Event[]) {
       case 'interest_restored': state.notInterested = false; break;
       case 'item_hidden': state.hidden = true; break;
       case 'item_unhidden': state.hidden = false; break;
+      case 'taste_signal_excluded': state.tasteExcluded = true; break;
+      case 'taste_signal_included': state.tasteExcluded = false; break;
+      case 'recommendation_snoozed': {
+        const until = event.context.until;
+        const time = typeof until === 'string' ? Date.parse(until) : Number.NaN;
+        state.snoozedUntil = Number.isFinite(time) ? new Date(time) : null;
+        break;
+      }
+      case 'recommendation_snooze_cleared': state.snoozedUntil = null; break;
       case 'rewatch_intent_submitted': state.wantsToRewatch = true; break;
       case 'rewatch_intent_removed': state.wantsToRewatch = false; break;
       case 'would_recommend': state.wouldRecommend = true; break;

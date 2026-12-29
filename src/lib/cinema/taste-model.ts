@@ -1,6 +1,6 @@
 import { classifyStoryFeatures } from './story-themes';
 
-export const TASTE_PROFILE_VERSION = 'multi-interest-taste-v8-provider-ablation';
+export const TASTE_PROFILE_VERSION = 'multi-interest-taste-v10-user-exclusions';
 export const POSITIVE_RATING_ALPHA = 0.1;
 export const DEFAULT_SPECIFICITY_DAMPING = 0.5;
 export const DEFAULT_COMPLEMENTARY_PROVIDER_WEIGHT = 0.4;

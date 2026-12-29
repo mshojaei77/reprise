@@ -120,6 +120,20 @@
       "when": 1798551132954,
       "tag": "0016_large_black_panther",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1798565553207,
+      "tag": "0017_dusty_squadron_sinister",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798566513216,
+      "tag": "0018_messy_sentinels",
+      "breakpoints": true
     }
   ]
 }
