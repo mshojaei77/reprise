@@ -60,7 +60,7 @@ export async function Library({ params, queue = false }: { params: Params; queue
           const cover = list.cover ? collectionTitles.get(list.cover) : null;
           const image = cover && (cover.backdropUrl ?? cover.posterUrl);
           return <Link className="cinema-card" href={`/library/collections/${list.id}`} key={list.id}>
-            {image ? <SafeImage alt="" src={image}
+            {image ? <SafeImage alt="" src={image} mediaId={cover?.id} assetType={cover?.backdropUrl ? 'backdrop' : 'poster'} queuePriority={3}
               fallbackSources={cover?.backdropUrl ? [cover.fanartBackdropUrl] : [cover?.omdbPosterUrl, cover?.fanartPosterUrl]}
               fallbackSrc={cover?.backdropUrl ? '/images/backdrop-fallback.svg' : undefined} fill unoptimized sizes="300px" />
               : <span aria-hidden="true" className="placeholder-still" />}

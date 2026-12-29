@@ -42,7 +42,7 @@ async function NextWatch({ profile }: { profile: string }) {
   });
   const featured = picks[0];
   return <>
-    {featured ? <Hero title={featured.title.title} label="Tonight’s pick" featured
+    {featured ? <Hero title={featured.title.title} label="Tonight’s pick" featured mediaId={featured.title.id}
       image={await artwork(featured.title.id, true) ?? featured.title.backdropUrl}
       posterImage={await artwork(featured.title.id) ?? featured.title.posterUrl}
       posterFallbackImage={featured.title.omdbPosterUrl} posterFallbackFanartImage={featured.title.fanartPosterUrl}
@@ -83,7 +83,7 @@ async function HomeArchive({ profile }: { profile: string }) {
           favorite_added: 'Loved', watchlist_added: 'Saved',
         } as Record<string, string>)[event.kind] ?? 'Rated';
         return <li key={event.id}><Link href={`/catalog/${title.id}`}>
-          <span className="recent-image">{image && <SafeImage alt="" src={image}
+          <span className="recent-image">{image && <SafeImage alt="" src={image} mediaId={title.id} assetType="poster" queuePriority={6}
             fallbackSources={[titles.get(title.id)?.omdbPosterUrl, titles.get(title.id)?.fanartPosterUrl]}
             fill unoptimized sizes="48px" />}</span>
           <span><strong>{title.title}</strong><small>{label} · {event.occurredAt.toISOString().slice(0, 10)}</small></span>
@@ -109,7 +109,7 @@ async function HomeTasteSidebar({ profile }: { profile: string }) {
         const image = backdrop ?? (title ? await artwork(title.id) ?? title.posterUrl : interest.representativeArtwork);
         return <Link key={interest.canonicalThemeId} className="sidebar-story-tile"
           href={`/discover?story=${encodeURIComponent(interest.canonicalThemeId)}`}>
-          {image && <SafeImage alt="" src={image}
+          {image && <SafeImage alt="" src={image} mediaId={title?.id} assetType={backdrop ? 'backdrop' : 'poster'} queuePriority={2}
             fallbackSources={backdrop ? [title?.fanartBackdropUrl] : [title?.omdbPosterUrl, title?.fanartPosterUrl]}
             fill unoptimized sizes="140px" loading="lazy" />}
           <strong>{interest.displayLabel}</strong>

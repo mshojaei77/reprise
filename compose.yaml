@@ -60,7 +60,7 @@ services:
       - ./data/assets:/assets
     networks: [private, ingress]
     restart: unless-stopped
-    command: ["node", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--experimental-strip-types", "deploy/cache-artwork.mjs", "--watch"]
+    command: ["node", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--experimental-strip-types", "deploy/cache-artwork.mjs", "--watch", "--limit", "500"]
     depends_on:
       db:
         condition: service_healthy

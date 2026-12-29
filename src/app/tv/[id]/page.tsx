@@ -71,6 +71,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
         <div className="fixed inset-0 z-0">
           <SafeImage
             src={backdropUrl}
+            assetType="backdrop"
             alt=""
             fill
             unoptimized
@@ -174,6 +175,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
                         {actor.profile_url ? (
                           <SafeImage
                             src={actor.profile_url}
+                            assetType="portrait"
                             alt={actor.name}
                             fill
                             unoptimized
@@ -213,6 +215,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
                         <div className="w-[120px] h-[180px] relative rounded-lg overflow-hidden mb-2">
                           <SafeImage
                             src={creator.profile_url ?? ''}
+                            assetType="portrait"
                             alt={creator.name}
                             fill
                             unoptimized
@@ -241,6 +244,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
                         <div className="w-[120px] h-[180px] relative rounded-lg overflow-hidden mb-2">
                           <SafeImage
                             src={crewMember.profile_url ?? ''}
+                            assetType="portrait"
                             alt={crewMember.name}
                             fill
                             unoptimized
@@ -296,6 +300,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
                         {similar.poster_url ? (
                           <SafeImage
                             src={similar.poster_url}
+                            assetType="poster"
                             alt={similar.name}
                             fill
                             unoptimized

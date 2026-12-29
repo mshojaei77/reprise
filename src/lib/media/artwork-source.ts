@@ -3,6 +3,13 @@ const OMDB_POSTER_HOST = 'm.media-amazon.com';
 const TVMAZE_IMAGE_HOST = 'static.tvmaze.com';
 const FANART_IMAGE_HOST = 'assets.fanart.tv';
 const SAFE_PATH = /^\/[A-Za-z0-9._~!$&'()*+,;=@%/-]+$/;
+const MEDIA_UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+
+export type ArtworkDeliveryContext = {
+  mediaId?: string | null;
+  assetType?: 'poster' | 'backdrop' | 'portrait' | 'logo' | 'story' | 'episode' | 'unknown';
+  priority?: number;
+};
 
 export function normalizeArtworkSource(source: string | null | undefined): string | null {
   if (!source || source.length > 2048) return null;
@@ -18,11 +25,23 @@ export function normalizeArtworkSource(source: string | null | undefined): strin
   return tmdb || omdb || tvmaze || fanart ? url.toString() : null;
 }
 
-export function localArtworkDeliveryUrl(source: string | null | undefined): string | null {
+export function localArtworkDeliveryUrl(source: string | null | undefined, context: ArtworkDeliveryContext = {}): string | null {
   if (!source) return null;
-  if (/^\/api\/assets(?:\/|\?)/.test(source) || /^\/images\/[A-Za-z0-9._/-]+$/.test(source)) return source;
+  if (/^\/api\/assets\//.test(source) || /^\/images\/[A-Za-z0-9._/-]+$/.test(source)) return source;
+  if (source.startsWith('/api/assets?')) {
+    const url = new URL(source, 'http://reprise.local');
+    if (context.mediaId && MEDIA_UUID.test(context.mediaId)) url.searchParams.set('mediaId', context.mediaId);
+    if (context.assetType) url.searchParams.set('type', context.assetType);
+    if (Number.isFinite(context.priority)) url.searchParams.set('priority', String(Math.trunc(context.priority!)));
+    return url.pathname + url.search;
+  }
   const normalized = normalizeArtworkSource(source);
-  return normalized ? `/api/assets?url=${encodeURIComponent(normalized)}` : null;
+  if (!normalized) return null;
+  const query = new URLSearchParams({ url: normalized });
+  if (context.mediaId && MEDIA_UUID.test(context.mediaId)) query.set('mediaId', context.mediaId);
+  if (context.assetType) query.set('type', context.assetType);
+  if (Number.isFinite(context.priority)) query.set('priority', String(Math.trunc(context.priority!)));
+  return `/api/assets?${query}`;
 }
 
 export function artworkContentType(bytes: Uint8Array): 'image/jpeg' | 'image/png' | 'image/webp' | null {

@@ -109,7 +109,8 @@ export function QuickDeck({ cards, history, next }: { cards: DeckTitle[]; histor
   return <section className="quick-deck" aria-label="Quick Add cards">
     {card ? <>
       <div className="quick-poster-stack">
-        {upcoming?.image && <SafeImage alt="" src={upcoming.image} fallbackSources={upcoming.fallbackImages}
+        {upcoming?.image && <SafeImage alt="" src={upcoming.image} mediaId={upcoming.id} assetType="poster" queuePriority={2}
+          fallbackSources={upcoming.fallbackImages}
           fill unoptimized loading="eager" sizes="320px" className="quick-next" />}
         <div className={`quick-poster${offset ? ' dragging' : ''}`} style={{ transform: `translateX(${offset}px) rotate(${offset / 18}deg)` }}
           onPointerDown={event => {
@@ -117,7 +118,8 @@ export function QuickDeck({ cards, history, next }: { cards: DeckTitle[]; histor
             start.current = { x: event.clientX, y: event.clientY };
             event.currentTarget.setPointerCapture(event.pointerId);
           }} onPointerMove={move} onPointerUp={release} onPointerCancel={() => { start.current = null; setOffset(0); }}>
-          {card.image && <SafeImage key={card.id} alt="" draggable={false} src={card.image} fallbackSources={card.fallbackImages}
+          {card.image && <SafeImage key={card.id} alt="" draggable={false} src={card.image} mediaId={card.id}
+            assetType="poster" queuePriority={0} fallbackSources={card.fallbackImages}
             fill unoptimized loading="eager" sizes="320px" />}
           {Math.abs(offset) > 24 && <span className="quick-intent">{offset > 0 ? right : history ? 'Review later' : left}</span>}
         </div>

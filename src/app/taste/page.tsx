@@ -61,7 +61,8 @@ async function TastePortrait({ profile }: { profile: string }) {
           const posterFallbacks = title?.backdropUrl ? [title.fanartBackdropUrl] : [title?.omdbPosterUrl, title?.fanartPosterUrl];
           return <Link key={interest.canonicalThemeId} className="motif-tile"
             href={`/discover?story=${encodeURIComponent(interest.canonicalThemeId)}`}>
-            {image && <SafeImage alt="" src={image} fallbackSources={posterFallbacks}
+            {image && <SafeImage alt="" src={image} mediaId={title?.id} assetType={title?.backdropUrl ? 'backdrop' : 'poster'}
+              queuePriority={2} fallbackSources={posterFallbacks}
               fill unoptimized sizes="(max-width: 760px) 50vw, 350px" loading="lazy" />}
             <strong>{interest.displayLabel}</strong>
           </Link>;

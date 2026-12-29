@@ -61,7 +61,8 @@ export default async function TvCalendar() {
 function EpisodeCard({ episode }: { episode: Episode & { seriesId: string; seriesTitle: string; network: string | null } }) {
   const episodeNumber = episode.number == null ? 'Season ' + episode.season : 'S' + episode.season + ' · E' + episode.number;
   return <article className="cinema-panel cinema-row">
-    {episode.episodeImageUrl && <SafeImage alt="" src={episode.episodeImageUrl} width={160} height={90} className="rounded" />}
+    {episode.episodeImageUrl && <SafeImage alt="" src={episode.episodeImageUrl} mediaId={episode.seriesId}
+      assetType="episode" queuePriority={6} width={160} height={90} className="rounded" />}
     <div className="cinema-stack">
       <Link href={'/catalog/' + episode.seriesId} className="cinema-text-link">{episode.seriesTitle}</Link>
       <h3>{episodeNumber} · {episode.name}</h3>

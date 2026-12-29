@@ -3,6 +3,7 @@ import {
   boolean, check, date, foreignKey, index, integer, jsonb, pgEnum, pgTable, primaryKey,
   real, text, timestamp, unique, uuid, vector,
 } from 'drizzle-orm/pg-core';
+import type { ArtworkJobState } from '../media/artwork-recovery';
 
 export const mediaKind = pgEnum('media_kind', ['movie', 'series', 'season', 'episode']);
 export const interactionKind = pgEnum('interaction_kind', [
@@ -340,4 +341,35 @@ export const artworkSelections = pgTable('artwork_selections', {
   check('artwork_selections_provider', sql`${table.provider} IN ('tmdb', 'omdb', 'fanart')`),
   check('artwork_selections_source_length', sql`length(${table.sourceUrl}) BETWEEN 1 AND 2048`),
   index('artwork_selections_media_type').on(table.mediaId, table.assetType),
+]);
+
+export const artworkJobs = pgTable('artwork_jobs', {
+  assetKey: text('asset_key').primaryKey(),
+  sourceUrl: text('source_url').notNull(),
+  provider: text('provider').notNull(),
+  assetType: text('asset_type').notNull().default('unknown'),
+  attribution: text('attribution'),
+  mediaId: uuid('media_id').references(() => media.id, { onDelete: 'set null' }),
+  status: text('status').$type<ArtworkJobState>().notNull().default('pending'),
+  priority: integer('priority').notNull().default(50),
+  attemptCount: integer('attempt_count').notNull().default(0),
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+  lastAttemptAt: timestamp('last_attempt_at', { withTimezone: true }),
+  availableAt: timestamp('available_at', { withTimezone: true }),
+  contentHash: text('content_hash'),
+  lastError: text('last_error'),
+  repairId: uuid('repair_id'),
+  requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  check('artwork_jobs_key_hash', sql`${table.assetKey} ~ '^[0-9a-f]{64}$'`),
+  check('artwork_jobs_source_length', sql`length(${table.sourceUrl}) BETWEEN 1 AND 2048`),
+  check('artwork_jobs_provider', sql`${table.provider} IN ('tmdb', 'omdb', 'fanart', 'tvmaze', 'trakt', 'mal')`),
+  check('artwork_jobs_asset_type', sql`${table.assetType} IN ('poster', 'backdrop', 'portrait', 'logo', 'story', 'episode', 'unknown')`),
+  check('artwork_jobs_status', sql`${table.status} IN ('not_requested', 'pending', 'downloading', 'available', 'temporarily_failed', 'provider_unavailable', 'not_found', 'corrupted', 'authentication_required', 'permission_required')`),
+  check('artwork_jobs_priority_range', sql`${table.priority} BETWEEN 0 AND 1000`),
+  check('artwork_jobs_attempts_nonnegative', sql`${table.attemptCount} >= 0`),
+  index('artwork_jobs_due').on(table.status, table.nextAttemptAt, table.priority, table.requestedAt),
+  index('artwork_jobs_provider_status').on(table.provider, table.status, table.nextAttemptAt),
+  index('artwork_jobs_repair').on(table.repairId, table.status),
 ]);

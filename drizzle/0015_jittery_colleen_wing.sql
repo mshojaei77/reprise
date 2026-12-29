@@ -1,0 +1,1 @@
+ALTER TABLE "artwork_jobs" ADD COLUMN "attribution" text;

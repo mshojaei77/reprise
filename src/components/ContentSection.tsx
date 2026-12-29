@@ -68,6 +68,7 @@ export default function ContentSection({ title, isLoading, activeTab, content }:
             <div className="aspect-[2/3] relative">
               {item.poster_url ? <SafeImage
                 src={item.poster_url}
+                assetType="poster"
                 alt={item.title || item.name || 'Untitled'}
                 fill
                 unoptimized

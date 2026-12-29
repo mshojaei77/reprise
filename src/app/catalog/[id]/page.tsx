@@ -55,7 +55,7 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
         <Link href="/discover" className="cinema-text-link">Discover</Link>
         {title.parentId && <Link href={`/catalog/${title.parentId}`} className="cinema-text-link">Parent title</Link>}
       </nav>
-      <Hero title={title.title} label={title.kind} image={await artwork(id, true) ?? title.backdropUrl}
+      <Hero title={title.title} label={title.kind} mediaId={id} image={await artwork(id, true) ?? title.backdropUrl}
         posterFallbackImage={title.omdbPosterUrl} posterFallbackFanartImage={title.fanartPosterUrl}
         backdropFallbackImage={title.fanartBackdropUrl} featured>
         <p>{metadata(title)}</p>{title.overview && <p>{title.overview}</p>}

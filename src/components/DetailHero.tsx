@@ -39,6 +39,7 @@ export default function DetailHero({
           >
             <SafeImage
               src={poster_path}
+              assetType="poster"
               alt={title}
               fill
               unoptimized

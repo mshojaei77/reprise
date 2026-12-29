@@ -4,6 +4,7 @@ import path from 'node:path';
 import { connect } from './database.mjs';
 import { normalizeArtworkSource, artworkContentType } from '../src/lib/media/artwork-source.ts';
 import { omdbPosterUrl } from '../src/lib/media/images.ts';
+import { artworkRetryDelayMs, classifyArtworkFailure, providerRecovered, shouldRequeueArtworkJob } from '../src/lib/media/artwork-recovery.ts';
 import { getTvmazeEpisodes, lookupTvmazeShowByImdb } from '../src/lib/services/tvmaze.ts';
 import { requestTraktRelated } from '../src/lib/providers/trakt-api.ts';
 import { safeFetch } from '../src/lib/services/safe-fetch.ts';
@@ -17,6 +18,8 @@ const omdbDailyLimit = Math.min(900, Math.max(1, Number(process.env.REPRISE_OMDB
 const omdbConcurrency = Math.min(4, Math.max(1, Number(process.env.REPRISE_OMDB_CONCURRENCY) || 3));
 const artworkConcurrency = Math.min(4, Math.max(1, Number(process.env.REPRISE_ARTWORK_CONCURRENCY) || 3));
 let stateWriteChain = Promise.resolve();
+let databaseWriteChain = Promise.resolve();
+let cacheUsageSnapshot = null;
 
 function artworkCacheKey(source) {
   const normalized = normalizeArtworkSource(source);
@@ -69,6 +72,16 @@ function saveState(state) {
   });
   stateWriteChain = write.catch(() => {});
   return write;
+}
+
+function makeStateCheckpointer(state) {
+  let completed = 0;
+  return async (force = false) => {
+    completed += 1;
+    if (!force && completed < 25) return;
+    completed = 0;
+    await saveState(state);
+  };
 }
 
 async function cacheUsage() {
@@ -265,18 +278,101 @@ function updateProviderHealth(state, provider, capability, status, error = null)
   state.providers ??= {};
   const providerState = state.providers[provider] ?? {};
   const capabilityState = providerState[capability] ?? { successCount: 0, failureCount: 0 };
+  const previousStatus = capabilityState.status;
   capabilityState.status = status;
   capabilityState.lastAttemptAt = new Date().toISOString();
   if (status === 'healthy') {
     capabilityState.successCount += 1;
     capabilityState.lastSuccessAt = capabilityState.lastAttemptAt;
     capabilityState.lastError = null;
+    capabilityState.consecutiveFailureCount = 0;
+    capabilityState.circuitOpenUntil = null;
+    capabilityState.nextHealthCheckAt = Date.now() + 5 * 60 * 1000;
   } else {
     capabilityState.failureCount += 1;
+    capabilityState.consecutiveFailureCount = (capabilityState.consecutiveFailureCount || 0) + 1;
     capabilityState.lastError = error;
+    if (!['rate_limited', 'authentication_required', 'permission_required'].includes(status)
+      && capabilityState.consecutiveFailureCount >= 3) {
+      capabilityState.status = 'unavailable';
+      capabilityState.circuitOpenUntil = Date.now() + 60 * 1000;
+    }
+    capabilityState.nextHealthCheckAt = Date.now() + (capabilityState.circuitOpenUntil ? 60 * 1000 : 5 * 60 * 1000);
   }
+  capabilityState.lastHealthCheckAt = capabilityState.lastAttemptAt;
+  if (providerRecovered(previousStatus, capabilityState.status)) capabilityState.recoveredAt = capabilityState.lastAttemptAt;
   providerState[capability] = capabilityState;
   state.providers[provider] = providerState;
+  return providerRecovered(previousStatus, capabilityState.status);
+}
+
+async function recheckFailedArtworkProviders(client, state) {
+  const byProvider = new Map();
+  for (const [key, job] of Object.entries(state.jobs ?? {})) {
+    if (job.status !== 'failed') continue;
+    const provider = providerForSource(job.source);
+    if (!byProvider.has(provider)) byProvider.set(provider, []);
+    byProvider.get(provider).push([key, job]);
+  }
+  const queuedFailures = await client.query(`
+    SELECT DISTINCT ON (provider) asset_key, source_url AS source, provider, status,
+      last_error AS "lastError", next_attempt_at AS "nextAttemptAt"
+    FROM artwork_jobs WHERE status IN ('temporarily_failed', 'provider_unavailable', 'authentication_required', 'corrupted')
+    ORDER BY provider, priority, requested_at
+  `);
+  for (const job of queuedFailures.rows) {
+    const provider = providerForSource(job.source);
+    if (!byProvider.has(provider)) byProvider.set(provider, []);
+    byProvider.get(provider).push([job.asset_key, job]);
+  }
+  for (const [provider, stateForProvider] of Object.entries(state.providers ?? {})) {
+    const health = stateForProvider.artwork;
+    if (health?.status && health.status !== 'healthy' && (health.nextHealthCheckAt || 0) <= Date.now()
+      && !byProvider.has(provider)) byProvider.set(provider, []);
+  }
+  for (const [provider, failures] of byProvider) {
+    if (provider === 'unknown') continue;
+    const health = state.providers?.[provider]?.artwork;
+    if ((health?.nextHealthCheckAt || 0) > Date.now()) continue;
+    const reference = Object.values(state.assets ?? {}).find(asset =>
+      (asset.provider ?? []).includes(provider) && typeof asset.originalUrl === 'string')?.originalUrl ?? failures[0]?.[1].source;
+    if (!reference) {
+      if (health) health.nextHealthCheckAt = Date.now() + 5 * 60 * 1000;
+      continue;
+    }
+    const allowedHost = ({ tmdb: 'image.tmdb.org', omdb: 'm.media-amazon.com',
+      fanart: 'assets.fanart.tv', tvmaze: 'static.tvmaze.com' })[provider];
+    if (!allowedHost || new URL(reference).hostname !== allowedHost) continue;
+    try {
+      const response = await safeFetch(reference, {
+        method: 'HEAD', headers: { Accept: 'image/*' }, signal: AbortSignal.timeout(6000),
+      }, [allowedHost]);
+      const contentType = response.headers.get('content-type')?.split(';', 1)[0].toLowerCase();
+      const status = response.ok && contentType?.startsWith('image/') ? 'healthy'
+        : response.status === 401 ? 'authentication_required'
+          : response.status === 403 ? 'permission_required'
+            : response.status === 404 ? 'degraded' : 'unavailable';
+      const recovered = updateProviderHealth(state, provider, 'artwork', status,
+        status === 'healthy' ? null : 'health_http_' + response.status);
+      if (recovered) {
+        for (const [, job] of failures) {
+          const failureStatus = classifyArtworkFailure({ errorCode: job.lastError, providerHealthy: true });
+          if (shouldRequeueArtworkJob(failureStatus, job.nextAttemptAt || 0, 'healthy', Date.now())) {
+            job.status = 'pending';
+            job.nextAttemptAt = 0;
+            job.lastError = null;
+          }
+        }
+        await client?.query(`
+          UPDATE artwork_jobs SET status = 'pending', next_attempt_at = now(), last_error = NULL, updated_at = now()
+            , attempt_count = 0
+          WHERE provider = $1 AND status IN ('temporarily_failed', 'provider_unavailable', 'corrupted', 'authentication_required')
+        `, [provider]);
+      }
+    } catch (error) {
+      updateProviderHealth(state, provider, 'artwork', 'unavailable', error.cause?.code || error.name || 'network_failure');
+    }
+  }
 }
 
 function providerForSource(source) {
@@ -674,7 +770,7 @@ async function storeImage(key, bytes, type, forceReplace = false) {
       replacedFiles = 1;
       if (!forceReplace && current.length <= maxFileBytes && currentType) return { bytes: current, type: currentType };
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    const usage = await cacheUsage();
+    const usage = cacheUsageSnapshot ??= await cacheUsage();
     if (usage.files - replacedFiles + 1 > maxCacheFiles || usage.bytes - replacedBytes + bytes.length > maxCacheBytes) {
       throw new Error('cache_limit_reached');
     }
@@ -684,6 +780,8 @@ async function storeImage(key, bytes, type, forceReplace = false) {
       const file = await open(temporary, 'wx', 0o640);
       try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
       await rename(temporary, target);
+      usage.files += 1 - replacedFiles;
+      usage.bytes += bytes.length - replacedBytes;
     } catch (error) {
       await unlink(temporary).catch(() => {});
       throw error;
@@ -703,12 +801,35 @@ async function download(job, options, state) {
     job.status = 'cached'; job.cachedAt = Date.now(); job.bytes = bytes.length;
     return;
   }
+  const provider = providerForSource(job.source);
+  if (provider === 'tmdb' && process.env.REPRISE_TMDB_ARTWORK_CACHE_ALLOWED !== 'true') {
+    job.status = 'permission_required';
+    job.lastError = 'tmdb_artwork_cache_disabled';
+    job.nextAttemptAt = Date.now() + 24 * 60 * 60 * 1000;
+    throw new Error(job.lastError);
+  }
+  const circuitOpenUntil = state.providers?.[provider]?.artwork?.circuitOpenUntil || 0;
+  if (circuitOpenUntil > Date.now()) {
+    job.status = 'provider_unavailable';
+    job.lastError = 'circuit_open';
+    job.nextAttemptAt = circuitOpenUntil;
+    throw new Error(job.lastError);
+  }
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const response = await safeFetch(job.source, { headers: { Accept: 'image/jpeg,image/png,image/webp' },
         signal: AbortSignal.timeout(10000), maxBytes: maxFileBytes },
         ['image.tmdb.org', 'm.media-amazon.com', 'static.tvmaze.com', 'assets.fanart.tv']);
-      if (response.status === 429 && attempt < 2) { await new Promise(resolve => setTimeout(resolve, retryDelay(response, attempt))); continue; }
+      if (response.status === 429 && attempt < 2) {
+        job.retryAfterMs = retryDelay(response, attempt);
+        await new Promise(resolve => setTimeout(resolve, job.retryAfterMs));
+        continue;
+      }
+      if (response.status === 429) {
+        const error = new Error('http_429');
+        error.retryAfterMs = retryDelay(response, attempt);
+        throw error;
+      }
       if (!response.ok) throw new Error(`http_${response.status}`);
       const declared = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
       if (!['image/jpeg', 'image/png', 'image/webp'].includes(declared)) throw new Error('unsupported_content_type');
@@ -723,11 +844,26 @@ async function download(job, options, state) {
     } catch (error) {
       job.attempts = (job.attempts || 0) + 1;
       job.lastError = error.cause?.code || error.message || error.name;
-      if (attempt === 2) {
-        job.status = 'failed';
-        job.nextAttemptAt = Date.now() + Math.min(24 * 60 * 60 * 1000, 60 * 1000 * 2 ** Math.min(job.attempts, 10));
-        updateProviderHealth(state, providerForSource(job.source), 'artwork',
-          job.lastError === 'http_404' ? 'degraded' : 'unavailable', job.lastError);
+      const code = String(job.lastError);
+      const statusMatch = /^http_(\d{3})$/.exec(code);
+      const failureState = classifyArtworkFailure({
+        httpStatus: statusMatch ? Number(statusMatch[1]) : undefined,
+        errorCode: code,
+        providerHealthy: state.providers?.[provider]?.artwork?.status === 'healthy',
+      });
+      job.status = failureState;
+      job.nextAttemptAt = Date.now() + (failureState === 'not_found' ? 7 * 86400000
+        : failureState === 'permission_required' || failureState === 'authentication_required' ? 24 * 60 * 60 * 1000
+          : artworkRetryDelayMs(job.attempts, error.retryAfterMs || 0));
+      const healthStatus = code === 'http_429' ? 'rate_limited'
+        : failureState === 'authentication_required' ? 'authentication_required'
+          : failureState === 'permission_required' ? 'permission_required'
+            : failureState === 'provider_unavailable' ? 'unavailable'
+              : failureState === 'temporarily_failed' ? 'degraded' : null;
+      if (healthStatus) updateProviderHealth(state, provider, 'artwork', healthStatus, code);
+      const retryable = ['temporarily_failed', 'provider_unavailable'].includes(failureState);
+      if (attempt === 2 || !retryable) {
+        if (!healthStatus && failureState === 'corrupted') updateProviderHealth(state, provider, 'artwork', 'degraded', code);
         throw error;
       }
       await new Promise(resolve => setTimeout(resolve, Math.min(3000, 300 * 2 ** attempt)));
@@ -735,9 +871,130 @@ async function download(job, options, state) {
   }
 }
 
+function queueJobAssets(row) {
+  const source = normalizeArtworkSource(String(row.source_url ?? ''));
+  const provider = source ? providerForSource(source) : 'unknown';
+  const policy = providerLicense[provider];
+  const kind = row.asset_type || 'unknown';
+  return {
+    key: row.asset_key,
+    source: source ?? String(row.source_url ?? ''),
+    kinds: new Set([kind]),
+    providers: new Set([provider]),
+    canonicalEntityIds: new Set(row.media_id ? [row.media_id] : []),
+    licenseMetadata: [{ provider, license: policy?.license ?? 'terms_unverified',
+      attribution: row.attribution ?? policy?.attribution ?? provider }],
+    qualityMetadata: {},
+    priority: Number(row.priority) || 10,
+    attempts: Number(row.attempt_count) || 0,
+    nextAttemptAt: new Date(row.next_attempt_at).getTime() || 0,
+    forceRefresh: row.status === 'corrupted',
+  };
+}
+
+async function updateQueuedArtworkJob(client, row, status, job = {}, details = {}) {
+  const query = databaseWriteChain.then(() => client.query(`
+    UPDATE artwork_jobs SET
+      status = $2,
+      attempt_count = COALESCE($3, artwork_jobs.attempt_count),
+      next_attempt_at = COALESCE($4, artwork_jobs.next_attempt_at),
+      last_attempt_at = COALESCE($5, artwork_jobs.last_attempt_at),
+      available_at = $6,
+      content_hash = COALESCE($7, artwork_jobs.content_hash),
+      last_error = $8,
+      updated_at = now()
+    WHERE asset_key = $1
+  `, [row.asset_key, status, job.attempts ?? null,
+    job.nextAttemptAt ? new Date(job.nextAttemptAt) : null,
+    job.lastAttemptAt ? new Date(job.lastAttemptAt) : null,
+    status === 'available' ? new Date() : null,
+    details.contentHash ?? null,
+    details.lastError ?? null]));
+  databaseWriteChain = query.then(() => undefined, () => undefined);
+  await query;
+}
+
+async function processQueuedArtworkJobs(client, options, state, checkpoint) {
+  const stale = await client.query(`
+    UPDATE artwork_jobs SET status = 'pending', next_attempt_at = now(), last_error = 'worker_interrupted', updated_at = now()
+    WHERE status = 'downloading' AND updated_at < now() - interval '5 minutes'
+    RETURNING asset_key
+  `);
+  const result = await client.query(`
+    SELECT * FROM artwork_jobs
+    WHERE status IN ('pending', 'temporarily_failed', 'provider_unavailable', 'not_found', 'corrupted', 'authentication_required')
+      AND next_attempt_at <= now()
+    ORDER BY priority, requested_at, asset_key
+    LIMIT $1
+  `, [Math.min(500, options.limit)]);
+  let next = 0;
+  let successes = 0;
+  let failures = 0;
+  const processedKeys = new Set();
+  const workers = Array.from({ length: Math.min(artworkConcurrency, result.rows.length) }, async () => {
+    while (next < result.rows.length) {
+      const row = result.rows[next++];
+      processedKeys.add(row.asset_key);
+      const job = queueJobAssets(row);
+      const allowedSource = normalizeArtworkSource(job.source);
+      const provider = allowedSource ? providerForSource(allowedSource) : 'unknown';
+      const allowedProvider = provider === row.provider;
+      const keyMatches = allowedSource ? artworkCacheKey(allowedSource) === row.asset_key : false;
+      if (!allowedSource || !allowedProvider || !keyMatches) {
+        await updateQueuedArtworkJob(client, row, 'permission_required', job, { lastError: 'upstream_not_allowed' });
+        failures += 1;
+        continue;
+      }
+      const circuitOpenUntil = state.providers?.[provider]?.artwork?.circuitOpenUntil || 0;
+      if (circuitOpenUntil > Date.now()) {
+        job.status = 'provider_unavailable';
+        job.nextAttemptAt = circuitOpenUntil;
+        job.lastError = 'circuit_open';
+        await updateQueuedArtworkJob(client, row, 'provider_unavailable', job, { lastError: job.lastError });
+        failures += 1;
+        continue;
+      }
+      job.lastAttemptAt = Date.now();
+      await updateQueuedArtworkJob(client, row, 'downloading', job);
+      try {
+        const cachedBytes = await readFile(path.join(root, row.asset_key)).catch(error => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        });
+        const cachedType = cachedBytes ? artworkContentType(cachedBytes) : null;
+        if (cachedBytes && cachedType && cachedBytes.length <= maxFileBytes && !job.forceRefresh) {
+          recordAsset(state, job, cachedBytes, cachedType, false);
+          await updateQueuedArtworkJob(client, row, 'available', job, { contentHash: createHash('sha256').update(cachedBytes).digest('hex') });
+          delete state.jobs[row.asset_key];
+          successes += 1;
+          await checkpoint();
+          continue;
+        }
+        await download(job, options, state);
+        const asset = state.assets[row.asset_key];
+        await updateQueuedArtworkJob(client, row, 'available', job, { contentHash: asset?.contentHash ?? null });
+        delete state.jobs[row.asset_key];
+        successes += 1;
+      } catch (error) {
+        const status = job.status && job.status !== 'cached' ? job.status : 'temporarily_failed';
+        const code = String(job.lastError ?? error.cause?.code ?? error.message ?? error.name ?? 'request_failed').slice(0, 100);
+        await updateQueuedArtworkJob(client, row, status, job, { lastError: code });
+        state.jobs[row.asset_key] = { ...job, status, lastError: code };
+        failures += 1;
+      }
+      await checkpoint();
+    }
+  });
+  await Promise.all(workers);
+  await checkpoint(true);
+  return { processed: result.rows.length, successes, failures, recoveredStaleDownloads: stale.rowCount ?? 0, processedKeys };
+}
+
 async function processRun(options) {
   await mkdir(root, { recursive: true });
   const state = await loadState();
+  cacheUsageSnapshot = await cacheUsage();
+  const checkpoint = makeStateCheckpointer(state);
   let client;
   try { client = await connect(); } catch (error) { if (!options.sourceUrl) throw error; }
   let locked = false;
@@ -746,6 +1003,17 @@ async function processRun(options) {
       const lock = await client.query("SELECT pg_try_advisory_lock(hashtext('reprise-artwork-cache')) AS locked");
       if (!lock.rows[0].locked) throw new Error('Another artwork worker already owns the queue.');
       locked = true;
+    }
+    if (client) await recheckFailedArtworkProviders(client, state);
+    await saveState(state);
+    const queued = client
+      ? await processQueuedArtworkJobs(client, options, state, checkpoint)
+      : { processed: 0, successes: 0, failures: 0, recoveredStaleDownloads: 0, processedKeys: new Set() };
+    if (client && queued.processed >= Math.min(500, options.limit)) {
+      await checkpoint(true);
+      console.log(JSON.stringify({ queued, enrichment: 'deferred_for_artwork_backlog', cacheFiles: cacheUsageSnapshot.files,
+        cacheBytes: cacheUsageSnapshot.bytes, omdbRequestsToday: state.omdb.requests, omdbDailyLimit }));
+      return { queuedProcessed: queued.processed };
     }
     const enrichment = client
       ? {
@@ -762,13 +1030,22 @@ async function processRun(options) {
       discovered.set(key, { key, source, kinds: new Set(['fixture']), priority: 0 });
     }
     const priorJobs = state.jobs;
-    state.jobs = Object.fromEntries(Object.entries(priorJobs).filter(([, job]) => job.status === 'failed'
-      && (providerForSource(job.source) !== 'tmdb' || process.env.REPRISE_TMDB_ARTWORK_CACHE_ALLOWED === 'true')));
+    state.jobs = Object.fromEntries(Object.entries(priorJobs).filter(([, job]) =>
+      !['available', 'pending'].includes(job.status) &&
+      (providerForSource(job.source) !== 'tmdb' || process.env.REPRISE_TMDB_ARTWORK_CACHE_ALLOWED === 'true')));
     const pending = [];
     let alreadyCached = 0;
     for (const [key, job] of discovered) {
+      if (queued.processedKeys.has(key)) continue;
       const previous = priorJobs[key];
-      if (previous && (previous.nextAttemptAt || 0) > Date.now()) continue;
+      if (previous) {
+        const provider = providerForSource(job.source);
+        const providerHealth = state.providers?.[provider]?.artwork?.status || 'degraded';
+        const previousState = previous.status === 'failed'
+          ? classifyArtworkFailure({ errorCode: previous.lastError, providerHealthy: providerHealth === 'healthy' })
+          : previous.status;
+        if (!shouldRequeueArtworkJob(previousState, previous.nextAttemptAt || 0, providerHealth, Date.now())) continue;
+      }
       const currentAsset = state.assets[key];
       const expiry = currentAsset?.expiry ? Date.parse(currentAsset.expiry) : Number.NaN;
       const expired = Boolean(currentAsset && job.expiry &&
@@ -786,7 +1063,7 @@ async function processRun(options) {
       pending.push([key, { ...job, forceRefresh: expired, attempts: previous?.attempts || 0 }]);
     }
     pending.sort((a, b) => (a[1].priority ?? 1) - (b[1].priority ?? 1) || (a[1].nextAttemptAt ?? 0) - (b[1].nextAttemptAt ?? 0));
-    pending.splice(options.limit);
+    pending.splice(Math.max(0, options.limit - queued.processed));
     await saveState(state);
     let successes = 0; let failures = 0;
     let nextJob = 0;
@@ -795,15 +1072,25 @@ async function processRun(options) {
         const [key, job] = pending[nextJob++];
         const working = { key, ...job };
         try { await download(working, options, state); delete state.jobs[key]; successes += 1; }
-        catch { state.jobs[key] = { ...working, status: 'failed', attempts: working.attempts || 1, nextAttemptAt: working.nextAttemptAt || Date.now() + 60000 }; failures += 1; }
-        await saveState(state);
+        catch {
+          state.jobs[key] = {
+            ...working,
+            status: working.status || 'temporarily_failed',
+            attempts: working.attempts || 1,
+            nextAttemptAt: working.nextAttemptAt || Date.now() + artworkRetryDelayMs(working.attempts || 1),
+          };
+          failures += 1;
+        }
+        await checkpoint();
       }
     });
     await Promise.all(workers);
-    const usage = await cacheUsage();
-    console.log(JSON.stringify({ discovered: discovered.size, alreadyCached, attempted: pending.length, successes, failures, enrichment,
+    await checkpoint(true);
+    const usage = cacheUsageSnapshot;
+    console.log(JSON.stringify({ discovered: discovered.size, queued, alreadyCached, attempted: pending.length, successes, failures, enrichment,
       retrying: Object.keys(state.jobs).length, cacheFiles: usage.files, cacheBytes: usage.bytes,
       omdbRequestsToday: state.omdb.requests, omdbDailyLimit }));
+    return { queuedProcessed: queued.processed };
   } finally {
     if (locked) await client.query("SELECT pg_advisory_unlock(hashtext('reprise-artwork-cache'))").catch(() => {});
     await client?.end();
@@ -814,7 +1101,14 @@ async function main() {
   const options = parseArgs(process.argv.slice(2));
   await mkdir(root, { recursive: true });
   if (!options.watch) return processRun(options);
-  for (;;) { await processRun(options).catch(error => console.error(`artwork worker error: ${error.message}`)); await new Promise(resolve => setTimeout(resolve, 60000)); }
+  for (;;) {
+    let result;
+    try { result = await processRun(options); }
+    catch (error) { console.error(`artwork worker error: ${error.message}`); }
+    const batchSize = Math.min(500, options.limit);
+    const delay = result?.queuedProcessed >= batchSize ? 1000 : 60000;
+    await new Promise(resolve => setTimeout(resolve, delay));
+  }
 }
 
 main().catch(error => { console.error(`artwork worker stopped: ${error.message}`); process.exitCode = 1; });

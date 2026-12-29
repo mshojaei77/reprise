@@ -5,6 +5,7 @@ import { access } from 'node:fs/promises';
 import { Panel } from '@/components/cinema/ui';
 import { FiClock, FiDownload, FiUser } from 'react-icons/fi';
 import { ActionForm } from '@/components/cinema/forms';
+import { RepairArtworkControl } from '@/components/cinema/repair-artwork';
 import { activeProfile } from '@/lib/local-session';
 import { isOffline } from '@/lib/offline';
 import { providerRegistry, providerCredentialsConfigured } from '@/lib/providers/registry';
@@ -77,6 +78,7 @@ export default async function Settings() {
           {providerHealth.artworkByType.poster ?? 0} posters · {providerHealth.artworkByType.backdrop ?? 0} backdrops ·
           {providerHealth.artworkByType.portrait ?? 0} portraits · {providerHealth.artworkByType.episode ?? 0} episode stills.</p>
         <p>OMDb worker requests today: {providerHealth.omdbRequests}/{providerHealth.dailyLimit}.</p>
+        <RepairArtworkControl />
       </div>
     </details>
     <details className="cinema-panel" id="data"><summary>Installation and import tools</summary>

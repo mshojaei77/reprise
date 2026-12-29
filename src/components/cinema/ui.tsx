@@ -5,17 +5,18 @@ import { artwork, type Params, type State, type Title } from '@/lib/cinema/catal
 import { CardActions, type CardContext } from './card-actions';
 import { SafeImage } from './safe-image';
 
-export function Hero({ title, label, children, image, posterImage, posterFallbackImage, posterFallbackFanartImage, backdropFallbackImage, featured = false, id, heading: Heading = 'h1' }: {
+export function Hero({ title, label, children, image, posterImage, posterFallbackImage, posterFallbackFanartImage, backdropFallbackImage, featured = false, id, mediaId, heading: Heading = 'h1' }: {
   title: string; label?: string; children?: ReactNode; image?: string | null; posterImage?: string | null;
   posterFallbackImage?: string | null; posterFallbackFanartImage?: string | null; backdropFallbackImage?: string | null;
-  featured?: boolean; id?: string;
+  featured?: boolean; id?: string; mediaId?: string | null;
   heading?: 'h1' | 'h2';
 }) {
   return <section id={id} className={`cinema-hero${featured ? ' featured' : ''}${posterImage ? ' with-poster' : ''}`}>
-    {image && <SafeImage alt="" src={image} fallbackSources={[backdropFallbackImage]}
+    {image && <SafeImage alt="" src={image} mediaId={mediaId} assetType="backdrop" queuePriority={featured ? 0 : 5}
+      fallbackSources={[backdropFallbackImage]}
       fallbackSrc="/images/backdrop-fallback.svg" fill preload={featured} unoptimized sizes="(max-width: 780px) 100vw, 80vw" />}
     {posterImage && <span className="hero-poster">
-      <SafeImage alt="" src={posterImage}
+      <SafeImage alt="" src={posterImage} mediaId={mediaId} assetType="poster" queuePriority={featured ? 0 : 5}
         fallbackSources={[posterFallbackImage, posterFallbackFanartImage]}
         fill unoptimized sizes="(max-width: 780px) 32vw, 180px" priority={featured} />
     </span>}
@@ -78,7 +79,8 @@ export async function MediaCard({ title, description, reason, href, state, showF
   const content = <>
     <Link className={`cinema-card-artwork${imageIsPosterFallback ? ' poster-fallback' : ''}`}
       href={href ?? `/catalog/${title.id}`} aria-label={`View ${title.title}${year ? ` (${year})` : ''}`}>
-      {source ? <SafeImage alt="" src={source}
+      {source ? <SafeImage alt="" src={source} mediaId={title.id} assetType={wide && title.backdropUrl ? 'backdrop' : 'poster'}
+        queuePriority={wide ? 6 : 1}
         fallbackSources={wide ? [title.fanartBackdropUrl] : [title.omdbPosterUrl, title.fanartPosterUrl]}
         fallbackSrc={wide ? '/images/backdrop-fallback.svg' : undefined}
         fill unoptimized sizes="(max-width: 460px) 45vw, 190px" />

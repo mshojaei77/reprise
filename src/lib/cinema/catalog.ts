@@ -1,9 +1,10 @@
 import 'server-only';
-import { access } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { and, asc, desc, eq, gte, ilike, inArray, lte, sql, type SQL } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
 import { interactionEvents, interactionState, media, mediaProviderMetadata } from '@/lib/db/schema';
+import { artworkContentType } from '@/lib/media/artwork-source';
 import { EMBEDDING_REVISION } from '@/lib/recommender-model';
 import { isDisplayableCatalogTitle } from './catalog-title';
 import { storyThemePatterns } from './story-themes';
@@ -72,11 +73,19 @@ export async function artwork(id: string, backdrop = false) {
   const root = process.env.REPRISE_ASSET_DIR;
   if (!root || !UUID.test(id)) return null;
   const filename = `${id}${backdrop ? '-backdrop' : ''}.webp`;
+  let file;
   try {
-    await access(path.join(root, filename));
-    return `/api/assets/${filename}`;
+    file = await open(path.join(root, filename), 'r');
+    const { size } = await file.stat();
+    const maxBytes = Number(process.env.REPRISE_ARTWORK_MAX_BYTES) || 10 * 1024 * 1024;
+    if (size <= 0 || size > maxBytes) return null;
+    const header = Buffer.alloc(12);
+    const { bytesRead } = await file.read(header, 0, header.length, 0);
+    return artworkContentType(header.subarray(0, bytesRead)) === 'image/webp' ? `/api/assets/${filename}` : null;
   } catch {
     return null;
+  } finally {
+    await file?.close().catch(() => {});
   }
 }
 
