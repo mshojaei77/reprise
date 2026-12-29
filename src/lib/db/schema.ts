@@ -183,6 +183,18 @@ export const interactionState = pgTable('interaction_state', {
   primaryKey({ columns: [table.profileId, table.mediaId] }),
 ]);
 
+export const recommendationSnapshots = pgTable('recommendation_snapshots', {
+  profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  kind: text('kind').notNull(),
+  modelRevision: text('model_revision').notNull(),
+  profileRevision: text('profile_revision').notNull(),
+  payload: jsonb('payload').$type<unknown>().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.profileId, table.kind] }),
+  check('recommendation_snapshots_kind', sql`${table.kind} ~ '^[a-z0-9_-]{1,48}$'`),
+]);
+
 export const personalHistoryImports = pgTable('personal_history_imports', {
   profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
   provider: text('provider').notNull(),

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildTasteProfile,
   classifyCinematicFeatures,
+  positiveRatingWeight,
   scoreTasteCandidate,
   type TasteEvidence,
 } from './taste-model';
@@ -11,6 +12,60 @@ function rated(mediaId: string, rating: number, genres: string[], extra: Partial
 }
 
 describe('multi-interest taste model', () => {
+  it('treats 8, 9 and 10 as strong positive evidence with small configurable increments', () => {
+    expect([8, 9, 10].map(rating => positiveRatingWeight(rating))).toEqual([1, 1.1, 1.2]);
+    expect(positiveRatingWeight(7)).toBe(0);
+    for (const alpha of [0, 0.05, 0.1, 0.15, 0.2]) {
+      expect(positiveRatingWeight(8, alpha)).toBe(1);
+      expect(positiveRatingWeight(10, alpha)).toBeCloseTo(1 + 2 * alpha);
+    }
+  });
+
+  it('prioritizes many independent 8/10 ratings over one isolated 10/10', () => {
+    const profile = buildTasteProfile([
+      ...Array.from({ length: 20 }, (_, index) => rated(`adventure-${index}`, 8, ['Adventure'])),
+      rated('isolated-crime', 10, ['Crime']),
+    ]);
+    const adventure = profile.features.find(item => item.dimension === 'genre' && item.value === 'Adventure')!;
+    const crime = profile.features.find(item => item.dimension === 'genre' && item.value === 'Crime')!;
+
+    expect(adventure.positiveCount).toBe(20);
+    expect(adventure.independentPositiveSupport).toBe(20);
+    expect(adventure.weightedPositiveSupport).toBe(20);
+    expect(crime.positiveCount).toBe(1);
+    expect(crime.weightedPositiveSupport).toBe(1.2);
+    expect(adventure.positiveStrength).toBeGreaterThan(crime.positiveStrength * 5);
+    expect(profile.positiveInterests.some(item => item.dimension === 'genre' && item.value === 'Crime')).toBe(false);
+  });
+
+  it('keeps explicit favorites separate from rating-derived feature evidence', () => {
+    const profile = buildTasteProfile([
+      { mediaId: 'favorite-crime', rating: null, genres: ['Crime'], favorite: true },
+    ]);
+    const crime = profile.features.find(item => item.dimension === 'genre' && item.value === 'Crime')!;
+
+    expect(crime).toMatchObject({ positiveCount: 0, explicitPositiveCount: 1, weightedPositiveSupport: 0 });
+    expect(profile.positiveInterests.some(item => item.dimension === 'genre' && item.value === 'Crime')).toBe(false);
+  });
+
+  it('tracks feature frequency, adjusted positive rate and specificity independently', () => {
+    const profile = buildTasteProfile([
+      rated('broad-1', 9, ['Drama'], { themes: ['Revenge'] }),
+      rated('broad-2', 8, ['Drama'], { themes: ['Revenge'] }),
+      rated('broad-3', 7, ['Drama']),
+      rated('broad-4', 3, ['Drama']),
+      rated('other-1', 8, ['Comedy']),
+      rated('other-2', 7, ['Comedy']),
+    ]);
+    const drama = profile.features.find(item => item.dimension === 'genre' && item.value === 'Drama')!;
+    const revenge = profile.features.find(item => item.dimension === 'theme' && item.value === 'Revenge')!;
+
+    expect(drama).toMatchObject({ positiveCount: 2, negativeCount: 1, neutralCount: 1 });
+    expect(drama.positiveRatingRate).toBe(0.5);
+    expect(drama.adjustedPositiveRate).toBeGreaterThan(0.25);
+    expect(revenge.featureSpecificity).toBeGreaterThan(drama.featureSpecificity);
+  });
+
   it('reduces correlated episode evidence while preserving the original title count', () => {
     const profile = buildTasteProfile([
       rated('series', 8, ['Crime', 'Drama'], { parentSeriesId: 'series' }),

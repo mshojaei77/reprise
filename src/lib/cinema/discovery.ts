@@ -1,22 +1,121 @@
 import 'server-only';
-import { sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, or, sql, type SQL } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
 import { EMBEDDING_REVISION } from '@/lib/recommender-model';
-import { revisionCache, tasteSnapshot } from './profile-snapshot';
+import { profileRevision, tasteSnapshot } from './profile-snapshot';
+import { interactionState, profiles, recommendationSnapshots } from '@/lib/db/schema';
 import {
   classifyCinematicFeatures,
   scoreTasteCandidate,
+  TASTE_PROFILE_VERSION,
   type ExplicitTastePreference,
   type TasteCandidate,
 } from './taste-model';
 import { rerankDiverseCandidates } from './recommendation-ranking';
 import { shortReason } from '@/lib/recommend/explain';
+import { eligibleRecommendations } from './recommendation-read-model';
+import { createRecommendationRefreshScheduler } from './recommendation-refresh-scheduler';
 
-export async function personalMatches(profile?: string) {
-  return profile ? cachedMatches(profile, `discovery-v2:${EMBEDDING_REVISION}`) : [];
+const snapshotKind = 'discovery';
+const snapshotModelRevision = `discovery-v4:${TASTE_PROFILE_VERSION}:${EMBEDDING_REVISION}`;
+const scheduleRefresh = createRecommendationRefreshScheduler(async (profile, savedRevision) => {
+  try {
+    await refreshSnapshot(profile, savedRevision);
+  } catch (error) {
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+    const message = cause instanceof Error ? cause.message : 'Unknown recommendation refresh error';
+    const safeMessage = message.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '[id]').replace(/[\r\n]+/g, ' ').slice(0, 200);
+    console.error('[recommendation-snapshot] refresh failed', safeMessage);
+  }
+});
+
+export function requestRecommendationRefresh(profile: string) {
+  scheduleRefresh(profile, undefined, true);
 }
 
-const cachedMatches = revisionCache(loadMatches);
+export async function personalMatches(profile?: string, depth = 24) {
+  if (!profile) return [];
+  if (!Number.isInteger(depth) || depth < 1) throw new RangeError('Invalid recommendation depth.');
+  const db = getDatabase();
+  if (!db) return [];
+  const [snapshot] = await db.select({
+    modelRevision: recommendationSnapshots.modelRevision,
+    profileRevision: recommendationSnapshots.profileRevision,
+    payload: recommendationSnapshots.payload,
+  }).from(recommendationSnapshots).where(and(
+    eq(recommendationSnapshots.profileId, profile),
+    eq(recommendationSnapshots.kind, snapshotKind),
+  )).limit(1);
+  if (!snapshot || !isRecommendationPayload(snapshot.payload)) {
+    scheduleRefresh(profile);
+    return [];
+  }
+  if (snapshot.modelRevision === snapshotModelRevision) scheduleRefresh(profile, snapshot.profileRevision);
+  else scheduleRefresh(profile);
+  const ids = snapshot.payload.map(match => match.id);
+  const ineligible = new Set<string>();
+  if (ids.length) {
+    const liveStates = await db.select({ id: interactionState.mediaId }).from(interactionState).where(and(
+      eq(interactionState.profileId, profile),
+      inArray(interactionState.mediaId, ids),
+      or(
+        isNotNull(interactionState.rating),
+        gt(interactionState.watchCount, 0),
+        eq(interactionState.favorite, true),
+        eq(interactionState.liked, true),
+        eq(interactionState.watchlisted, true),
+        eq(interactionState.wouldRecommend, true),
+        eq(interactionState.wantsToRewatch, true),
+        eq(interactionState.hidden, true),
+        eq(interactionState.notInterested, true),
+      ),
+    ));
+    for (const row of liveStates) ineligible.add(row.id);
+  }
+  return eligibleRecommendations(snapshot.payload, ineligible).slice(0, depth);
+}
+
+export async function warmRecommendationSnapshots() {
+  const db = getDatabase();
+  if (!db) return;
+  const existingProfiles = await db.select({ id: profiles.id }).from(profiles);
+  for (const profile of existingProfiles) scheduleRefresh(profile.id);
+}
+
+async function refreshSnapshot(profile: string, savedRevision?: string) {
+  const db = getDatabase();
+  if (!db) return;
+  const revision = await profileRevision(profile);
+  if (savedRevision && revision === savedRevision) return;
+  const payload = await loadMatches(profile);
+  const publishedRevision = await profileRevision(profile);
+  if (revision !== publishedRevision) {
+    scheduleRefresh(profile, undefined, true);
+    return;
+  }
+  await db.insert(recommendationSnapshots).values({
+    profileId: profile,
+    kind: snapshotKind,
+    modelRevision: snapshotModelRevision,
+    profileRevision: publishedRevision,
+    payload,
+  }).onConflictDoUpdate({
+    target: [recommendationSnapshots.profileId, recommendationSnapshots.kind],
+    set: {
+      modelRevision: snapshotModelRevision,
+      profileRevision: publishedRevision,
+      payload,
+      updatedAt: new Date(),
+    },
+  });
+}
+
+function isRecommendationPayload(value: unknown): value is Awaited<ReturnType<typeof loadMatches>> {
+  return Array.isArray(value) && value.every(item => !!item && typeof item === 'object' &&
+    typeof (item as { id?: unknown }).id === 'string' &&
+    typeof (item as { title?: unknown }).title === 'string' &&
+    Number.isFinite((item as { score?: unknown }).score));
+}
 
 async function loadMatches(profile: string) {
   const db = getDatabase();
@@ -54,8 +153,10 @@ async function loadMatches(profile: string) {
       ), positive_base AS (
         SELECT normalized.*, normalized.title AS seed_title,
           s.rating, s.favorite, s.liked, s.would_recommend,
-          CASE WHEN s.favorite THEN 1.0 WHEN s.liked THEN 0.9 WHEN s.would_recommend THEN 0.85
-            WHEN s.rating >= 9 THEN 1.0 WHEN s.rating = 8 THEN 0.85 WHEN s.rating = 7 THEN 0.65
+          (s.rating >= 8 OR s.favorite OR s.liked OR s.would_recommend) AS strong_positive,
+          CASE WHEN s.rating >= 8 THEN 1.0 + 0.1 * (s.rating - 8)
+            WHEN s.favorite THEN 1.15 WHEN s.liked THEN 1.05 WHEN s.would_recommend THEN 1.0
+            WHEN s.rating = 7 THEN 0.35
             ELSE 0.5 END AS base_weight
         FROM normalized_media normalized
         JOIN interaction_state s ON s.media_id = normalized.id AND s.profile_id = ${profile}
@@ -65,8 +166,8 @@ async function loadMatches(profile: string) {
         SELECT positive_base.*,
           base_weight / sqrt(count(*) OVER (PARTITION BY group_key)::float) AS weight
         FROM positive_base
-        ORDER BY base_weight DESC, rating DESC NULLS LAST, id
-        LIMIT 96
+        ORDER BY strong_positive DESC, base_weight DESC, rating DESC NULLS LAST, id
+        LIMIT 320
       ), negative_base AS (
         SELECT normalized.*, s.rating, s.not_interested,
           CASE WHEN s.not_interested THEN 1.0 ELSE (5.0 - s.rating) / 4.0 END AS base_weight
@@ -93,18 +194,20 @@ async function loadMatches(profile: string) {
       ), positive_scores AS MATERIALIZED (
         SELECT c.id,
           p.seed_title, p.id AS seed_id, p.rating AS seed_rating, p.favorite AS seed_favorite,
-          p.group_key, p.weight,
+          p.group_key, p.weight, p.strong_positive,
           greatest(0.0, least(1.0, 1 - (c.embedding <=> p.embedding))) AS similarity
         FROM candidates c CROSS JOIN positive_seeds p
       ), positive_ranked AS (
         SELECT id,
-          0.68 * max(similarity * weight) +
-            0.32 * sum(similarity * weight) / nullif(sum(weight), 0) AS positive_score,
+          0.30 * max(similarity) +
+            0.40 * sum(similarity * weight) / nullif(sum(weight), 0) +
+            0.30 * least(1.0, ln(1.0 + count(DISTINCT group_key)
+              FILTER (WHERE strong_positive AND similarity >= 0.35)) / ln(6.0)) AS positive_score,
           (array_agg(seed_title ORDER BY similarity * weight DESC, seed_title))[1] AS seed_title,
           (array_agg(seed_id ORDER BY similarity * weight DESC, seed_title))[1] AS seed_id,
           (array_agg(seed_rating ORDER BY similarity * weight DESC, seed_title))[1] AS seed_rating,
           (array_agg(seed_favorite ORDER BY similarity * weight DESC, seed_title))[1] AS seed_favorite,
-          count(DISTINCT group_key) FILTER (WHERE similarity >= 0.35)::int AS support
+          count(DISTINCT group_key) FILTER (WHERE strong_positive AND similarity >= 0.35)::int AS support
         FROM positive_scores
         GROUP BY id
       ), negative_scores AS MATERIALIZED (
@@ -114,16 +217,37 @@ async function loadMatches(profile: string) {
       ), negative_ranked AS MATERIALIZED (
         SELECT id, sum(similarity * weight) / nullif(sum(weight), 0) AS negative_score
         FROM negative_scores GROUP BY id
+      ), trakt_related_raw AS MATERIALIZED (
+        SELECT identity.media_id AS id, positive.group_key, positive.weight, related.ordinality
+        FROM positive_seeds positive
+        JOIN media_provider_metadata trakt ON trakt.media_id = positive.id
+          AND positive.kind IN ('movie', 'series')
+          AND trakt.provider = 'trakt' AND trakt.status = 'complete'
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(trakt.payload->'related') = 'array' THEN trakt.payload->'related' ELSE '[]'::jsonb END
+        ) WITH ORDINALITY AS related(item, ordinality)
+        JOIN media_identifiers identity ON identity.provider = 'tmdb'
+          AND identity.kind = positive.kind
+          AND identity.external_id = related.item->>'tmdbId'
+        JOIN candidates candidate ON candidate.id = identity.media_id
+      ), trakt_related_ranked AS MATERIALIZED (
+        SELECT id, least(1.0, sum(least(weight, 1.0) / (ordinality + 2.0)) /
+          sqrt(count(DISTINCT group_key)::float)) AS trakt_score
+        FROM trakt_related_raw
+        GROUP BY id
       )
       SELECT positive.id, candidate.title, positive.seed_title, positive.seed_id,
         positive.seed_rating, positive.seed_favorite,
-        greatest(0.0, least(1.0, positive.positive_score - coalesce(negative.negative_score, 0) * 0.25)) AS semantic_score,
+        greatest(0.0, least(1.0, positive.positive_score - coalesce(negative.negative_score, 0) * 0.25 +
+          0.08 * coalesce(trakt.trakt_score, 0))) AS semantic_score,
+        coalesce(trakt.trakt_score, 0)::float AS trakt_score,
         positive.support, candidate.genres, candidate.themes, candidate.moods, candidate.overview,
         candidate.release_year, candidate.kind, candidate.source_type, candidate.language,
         candidate.collection_id, candidate.parent_series_id, candidate.directors, candidate.actors
       FROM positive_ranked positive
       JOIN candidates candidate ON candidate.id = positive.id
       LEFT JOIN negative_ranked negative ON negative.id = positive.id
+      LEFT JOIN trakt_related_ranked trakt ON trakt.id = positive.id
       ORDER BY semantic_score DESC, positive.support DESC, positive.id
       LIMIT 120
     `),
@@ -148,7 +272,7 @@ async function loadMatches(profile: string) {
   const structuredResult = structuredConditions.length
     ? await db.execute<RecommendationRow>(sql`
       SELECT m.id, m.title, NULL::text AS seed_title, NULL::uuid AS seed_id,
-        NULL::real AS seed_rating, false AS seed_favorite, NULL::float AS semantic_score,
+        NULL::real AS seed_rating, false AS seed_favorite, NULL::float AS semantic_score, 0::float AS trakt_score,
         0::int AS support, m.genres, m.themes, m.moods, m.overview, m.release_year, m.kind,
         m.source_type, m.language, m.directors, m.actors, metadata.payload->'collection'->>'id' AS collection_id,
         CASE
@@ -178,7 +302,10 @@ async function loadMatches(profile: string) {
     : { rows: [] as RecommendationRow[] };
 
   const byId = new Map<string, { row: RecommendationRow; sources: Set<string> }>();
-  for (const row of semanticResult.rows) byId.set(row.id, { row, sources: new Set(['semantic']) });
+  for (const row of semanticResult.rows) byId.set(row.id, {
+    row,
+    sources: new Set(['semantic', ...(Number(row.trakt_score ?? 0) > 0 ? ['trakt'] : [])]),
+  });
   for (const row of structuredResult.rows) {
     const existing = byId.get(row.id);
     if (existing) existing.sources.add('structured');
@@ -203,7 +330,8 @@ async function loadMatches(profile: string) {
     if (tasteScore.excluded) return [];
     const semanticScore = Number(row.semantic_score ?? 0);
     const structuredScore = Math.max(0, Math.min(1, 0.5 + tasteScore.score * 0.12));
-    const score = 0.65 * structuredScore + 0.35 * semanticScore;
+    const traktScore = Number(row.trakt_score ?? 0);
+    const score = 0.60 * structuredScore + 0.32 * semanticScore + 0.08 * traktScore;
     const explanation = tasteScore.reasons[0] ??
       (row.seed_title ? `Similar story and themes to ${row.seed_title}` : 'Matches your taste profile');
     const short_reason = shortReason({
@@ -240,7 +368,7 @@ async function loadMatches(profile: string) {
       collection_id: row.collection_id,
       parent_series_id: row.parent_series_id,
       retrieval_sources: [...sources],
-      source_scores: { semantic: semanticScore, structured: structuredScore },
+      source_scores: { semantic: semanticScore, structured: structuredScore, trakt: traktScore },
       matching_interest_ids: tasteScore.matchingInterests,
       explanation,
       short_reason,
@@ -255,7 +383,7 @@ async function loadMatches(profile: string) {
       item.parent_series_id ? `series:${item.parent_series_id}` : null,
     features: item.features,
     sources: item.retrieval_sources,
-  })), { limit: 24, maxPerGroup: 2, diversity: 0.16 });
+  })), { limit: scored.length || 1, maxPerGroup: 2, diversity: 0.16 });
   const resultById = new Map(scored.map(item => [item.id, item]));
   return ranked.flatMap(item => {
     const result = resultById.get(item.id);
@@ -271,6 +399,7 @@ type RecommendationRow = {
   seed_rating: number | null;
   seed_favorite: boolean | null;
   semantic_score: number | null;
+  trakt_score: number | null;
   support: number | null;
   genres: string[] | null;
   themes: string[] | null;

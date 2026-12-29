@@ -13,7 +13,7 @@ export const profileRevision = cache(async (profile: string) => {
       (SELECT md5(coalesce(string_agg(dimension || '/' || value || '/' || state, ',' ORDER BY dimension, value), ''))
         FROM taste_preferences WHERE profile_id = ${profile}),
       (SELECT count(*) || '/' || coalesce(sum(xmin::text::bigint), 0) FROM media),
-      (SELECT count(*) || '/' || coalesce(sum(xmin::text::bigint), 0) FROM media_provider_metadata),
+      (SELECT count(*) || '/' || coalesce(sum(xmin::text::bigint), 0) FROM media_provider_metadata WHERE provider IN ('tmdb','omdb','trakt')),
       (SELECT count(*) || '/' || coalesce(sum(xmin::text::bigint), 0) FROM media_embeddings)
     ) AS revision
   `);
@@ -49,7 +49,7 @@ const loadTaste = revisionCache(async profile => {
     !item.state.hidden && (item.state.rating !== null || item.state.favorite || item.state.liked || item.state.notInterested))
     .map(item => ({
       ...item, mediaId: item.id, rating: item.state.rating, favorite: item.state.favorite,
-      liked: item.state.liked, notInterested: item.state.notInterested,
+      liked: item.state.liked, wouldRecommend: item.state.wouldRecommend, notInterested: item.state.notInterested,
       collectionId: collectionId(item.providerPayload),
     })));
   const storyInterests = buildStoryInterests(history.filter(item => !item.state.hidden).map(item => ({
@@ -79,5 +79,5 @@ const loadTaste = revisionCache(async profile => {
 });
 
 export function tasteSnapshot(profile: string) {
-  return loadTaste(profile, 'taste-story-v2');
+  return loadTaste(profile, 'taste-story-v3');
 }
