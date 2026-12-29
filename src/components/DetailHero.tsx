@@ -12,7 +12,7 @@ interface DetailHeroProps {
   first_air_date?: string;
   overview: string;
   genres?: { id: number; name: string }[];
-  onGenreClick?: (genreId: number) => void;
+  onGenreClick?: (genre: string) => void;
   className?: string;
 }
 
@@ -72,7 +72,7 @@ export default function DetailHero({
               {genres.map((genre) => (
                 <button
                   key={genre.id}
-                  onClick={() => onGenreClick?.(genre.id)}
+                  onClick={() => onGenreClick?.(genre.name)}
                   className="px-4 py-2 rounded-full bg-white/5 border border-white/10 text-sm
                     hover:bg-emerald-500/10 hover:border-emerald-500/30 hover:text-emerald-500 
                     transition-all duration-300"

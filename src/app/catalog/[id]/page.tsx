@@ -163,7 +163,7 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
     <main className="cinema-page">
       <nav aria-label="Title navigation" className="cinema-row">
         <Link href="/discover" className="cinema-text-link">Discover</Link>
-        {title.parentId && <Link href={`/catalog/${title.parentId}`} className="cinema-text-link">Parent title</Link>}
+        {title.parentId && <Link href={`/catalog/${title.parentId}`} prefetch={false} className="cinema-text-link">Parent title</Link>}
       </nav>
       <Hero title={title.title} label={title.kind} mediaId={id} image={backdropSource} logoImage={logoSource}
         logoFallbackSources={logoFallbacks}
@@ -171,10 +171,10 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
         backdropFallbackSources={backdropFallbacks} featured>
         <p>{metadata(title)}</p>{title.overview && <p>{title.overview}</p>}
         {profile ? <div className="cinema-row">
-          <Link className="cinema-button primary" href={`/quick-add?title=${id}`}><FiPlus /> Log activity</Link>
+          <Link className="cinema-button primary" href={`/quick-add?title=${id}`} prefetch={false}><FiPlus /> Log activity</Link>
           <CardActions compact id={id} title={title.title} context="library" watched={Boolean(state?.watchCount)}
             saved={Boolean(state?.watchlisted)} revisit={Boolean(state?.wantsToRewatch)} rating={state?.rating} />
-        </div> : <Link className="cinema-button primary" href="/profile">Sign in to track this title</Link>}
+        </div> : <Link className="cinema-button primary" href="/profile" prefetch={false}>Sign in to track this title</Link>}
       </Hero>
       <div className="cinema-split"><div className="cinema-stack">
         <div className="cinema-row"><Poster mediaId={title.id} providerUrl={posterSource}
@@ -186,8 +186,11 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
         <Panel title="Title details">
           {title.releaseDate && <p>Released {title.releaseDate}</p>}
           {title.language && <p>Language: {title.language}</p>}
-          {title.directors?.length ? <p>Directed by {title.directors.join(', ')}</p> : null}
-          {title.actors?.length ? <p>Cast: {title.actors.join(', ')}</p> : null}
+          <Link className="cinema-button" href={'/discover?view=radio&seed=' + encodeURIComponent(id)} prefetch={false}>Start Cinema Radio</Link>
+          {title.directors?.length ? <p>Directed by {title.directors.map(name => <Link className="cinema-text-link" key={name}
+            href={'/discover?view=creators&director=' + encodeURIComponent(name)} prefetch={false}>{name} </Link>)}</p> : null}
+          {title.actors?.length ? <p>Cast: {title.actors.map(name => <Link className="cinema-text-link" key={name}
+            href={'/discover?view=creators&actor=' + encodeURIComponent(name)} prefetch={false}>{name} </Link>)}</p> : null}
           {title.themes?.length ? <p>Themes: {title.themes.join(', ')}</p> : null}
         </Panel>
         {title.kind === 'series' && nextEpisode && <Panel title="Next episode">
@@ -200,12 +203,12 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
           ].filter(Boolean).join(' · ')}</p>
           <p className="cinema-meta">Schedule from <a href="https://www.tvmaze.com/" rel="noreferrer">TVmaze</a>.
             {tvmaze.fetchedAt && typeof tvmaze.fetchedAt === 'string' ? ` Checked ${tvmaze.fetchedAt.slice(0, 10)}.` : ''}
-            {' '}<Link href="/calendar">Open TV Calendar</Link>
+            {' '}<Link href="/diary?view=calendar" prefetch={false}>Open TV schedule</Link>
             {tvmazeId && <> · <a href={`https://www.tvmaze.com/shows/${tvmazeId}`} rel="noreferrer">Series details</a></>}</p>
         </Panel>}
         <Panel title="Ratings and awards">
           <dl className="cinema-metrics">
-            {state?.rating !== null && state?.rating !== undefined && <div><dt>Your Reprise rating</dt><dd>{state.rating}/10</dd></div>}
+            {state?.rating !== null && state?.rating !== undefined && <div><dt>Your Watchify rating</dt><dd>{state.rating}/10</dd></div>}
             {imdbRating !== null && <div><dt>IMDb community</dt><dd>{imdbRating}/10{imdbVotes !== null ? ' · ' + imdbVotes.toLocaleString() + ' votes' : ''}</dd></div>}
             {title.communityRating !== null && title.communityRating !== undefined && <div>
               <dt>{title.communityRatingProvider?.toUpperCase() ?? 'Community'} rating</dt><dd>{title.communityRating}/10
@@ -235,7 +238,7 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
           <ol className="space-y-2">
             {children.map((child) => (
               <li key={child.id}>
-                <Link href={`/catalog/${child.id}`} className="underline">{child.ordinal}. {child.title}</Link>
+                <Link href={`/catalog/${child.id}`} prefetch={false} className="underline">{child.ordinal}. {child.title}</Link>
               </li>
             ))}
           </ol>

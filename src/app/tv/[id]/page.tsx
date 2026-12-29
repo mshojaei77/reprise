@@ -36,7 +36,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
   const router = useRouter();
 
   const handleSearch = (query: string) => {
-    router.push(`/provider?searchQuery=${encodeURIComponent(query)}`);
+    router.push(`/discover?q=${encodeURIComponent(query)}`);
   };
 
   // Unwrap params using React.use()
@@ -93,7 +93,7 @@ export default function TVShowPage({ params }: { params: Promise<{ id: string }>
             first_air_date={show.first_air_date}
             overview={show.overview}
             genres={show.genres}
-            onGenreClick={(genreId) => router.push(`/provider?genre=${genreId}`)}
+            onGenreClick={(genre) => router.push(`/discover?genre=${encodeURIComponent(genre)}`)}
             className="bg-transparent p-6 md:p-8"
           />
         </div>

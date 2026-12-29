@@ -5,7 +5,7 @@ export function proxy(request: NextRequest) {
   if (!isOffline()) return NextResponse.next();
 
   const { pathname } = request.nextUrl;
-  if (pathname === '/provider') return NextResponse.redirect(new URL('/discover', request.url));
+  if (pathname === '/provider') return NextResponse.redirect(new URL('/settings?section=integrations', request.url));
   if (pathname.startsWith('/api/tmdb') || pathname === '/_next/image') {
     return NextResponse.json({ error: 'External integrations are disabled in offline mode.' }, { status: 503 });
   }

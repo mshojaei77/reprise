@@ -9,7 +9,7 @@ async function login(form: FormData) {
   const username = form.get('username');
   const password = form.get('password');
   if (typeof username === 'string' && typeof password === 'string'
-    && await signIn(username.trim().toLowerCase(), password)) redirect('/catalog');
+    && await signIn(username.trim().toLowerCase(), password)) redirect('/');
   redirect('/profile?failed=1');
 }
 
@@ -35,12 +35,12 @@ export default async function Profile({
 
   return <main className="cinema-page">
     <Hero title="Local profile" label="Your private cinema">
-      <p>Your viewing history, notes, ratings, and taste preferences stay on this Reprise installation.</p>
+      <p>Your viewing history, notes, ratings, and taste preferences stay on this Watchify installation.</p>
     </Hero>
     <div className="narrow-panel cinema-stack">
       {profile ? <>
         <Panel title="Your local archive">
-          <p>Ratings are not watch confirmations. Reprise keeps them separate in your personal archive.</p>
+          <p>Ratings are not watch confirmations. Watchify keeps them separate in your personal archive.</p>
           <Metrics items={[
             ['Rated titles', rated],
             ['Confirmed watched titles', watched],
@@ -61,7 +61,7 @@ export default async function Profile({
               : 'You reviewed the suggestions and chose no explicit interests. Your learned profile remains active.'
             : 'Suggested interests have not been saved. Review them before they influence recommendations.'}</p>
           <div className="cinema-row">
-            <Link className="cinema-button primary" href="/taste/refine">
+            <Link className="cinema-button primary" href="/taste?edit=1">
               {preferencesReviewed ? 'Edit taste preferences' : 'Review suggested interests'}
             </Link>
             <Link className="cinema-button" href="/taste">View learned taste</Link>
@@ -78,7 +78,7 @@ export default async function Profile({
       </> : <Panel title="Sign in">
         <form action={login} className="cinema-form">
           {(await searchParams).failed && <p role="alert">Sign-in failed.</p>}
-          <p>Use the account created by your Reprise operator. Once signed in, log a title to start your library.</p>
+          <p>Use the account created by your Watchify operator. Once signed in, log a title to start your library.</p>
           <label className="grid gap-1">
             Username
             <input name="username" required maxLength={40} autoComplete="username" />

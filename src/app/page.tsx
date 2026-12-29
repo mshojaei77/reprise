@@ -12,6 +12,7 @@ import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
 import { revisitCandidates } from '@/lib/cinema/revisit';
 import { RatingBadge } from '@/components/cinema/ui';
 import { artworkFallbackSources } from '@/lib/providers/resolve-field';
+import { MixCovers } from '@/components/cinema/mix-covers';
 
 export default async function Home() {
   const profile = await activeProfile();
@@ -28,14 +29,14 @@ export default async function Home() {
           <HomeTasteSidebar profile={profile} />
         </Suspense>
       </div>
-    </> : <Hero featured title="Make time for a great film" label="Your personal cinema">
+    </> : <Hero featured title="Discover your next favorite." label="Your personal cinema">
       <Link className="cinema-button primary" href="/discover">Discover films and series</Link>
     </Hero>}
   </main>;
 }
 
 async function NextWatch({ profile }: { profile: string }) {
-  const [matches, taste] = await Promise.all([personalMatches(profile), tasteSnapshot(profile)]);
+  const matches = await personalMatches(profile);
   const titles = await titlesById(matches.slice(0, 18).map(match => match.id));
   const picks = matches.slice(0, 18).flatMap(match => {
     const title = titles.get(match.id);
@@ -43,9 +44,9 @@ async function NextWatch({ profile }: { profile: string }) {
   });
   const featured = picks[0];
   return <>
-    {featured ? <Hero title={featured.title.title} label="Tonight’s pick" featured mediaId={featured.title.id}
+    {featured ? <Hero title={featured.title.title} label="Your Cinema · Tonight’s pick" featured mediaId={featured.title.id}
       image={await artwork(featured.title.id, true) ?? featured.title.backdropUrl}
-      posterImage={await artwork(featured.title.id) ?? featured.title.posterUrl}
+
       posterFallbackSources={artworkFallbackSources('poster', [
         { provider: 'omdb', source: featured.title.omdbPosterUrl },
         { provider: 'fanart', source: featured.title.fanartPosterUrl },
@@ -57,16 +58,16 @@ async function NextWatch({ profile }: { profile: string }) {
       <p className="hero-reason">{featured.description}</p>
       <RatingBadge title={featured.title} prominent />
       <div className="cinema-row">
-        <Link className="cinema-button primary" href={`/catalog/${featured.title.id}`}>Explore title</Link>
+        <Link className="cinema-button primary" href={`/catalog/${featured.title.id}`} prefetch={false}>Explore title</Link>
         <CardActions compact id={featured.title.id} title={featured.title.title} context="discovery" watched={false} saved={false} revisit={false}
           reason={featured.reason} />
       </div>
     </Hero> : <Hero title="Find your next watch" label="Your cinema" featured>
       <Link className="cinema-button primary" href="/discover">Explore the catalog</Link>
     </Hero>}
-    <Shelf title="Made for you" items={picks.slice(1, 12)} />
+    <Suspense fallback={null}><MixCovers profile={profile} /></Suspense>
+    <Shelf title="Discover your next favorite" items={picks.slice(1, 12)} />
     <Shelf title="Explore another side of your taste" items={picks.slice(12, 18)} wide />
-    <p className="sr-only">{taste.summary}</p>
   </>;
 }
 
@@ -74,7 +75,7 @@ async function HomeArchive({ profile }: { profile: string }) {
   const [revisits, recent] = await Promise.all([revisitCandidates(profile, 3), activity(profile, 5)]);
   const titles = await titlesById([...revisits.map(item => item.id), ...recent.map(item => item.title.id)]);
   return <>
-    {revisits.length > 0 && <><Shelf title="A favorite to return to" caption="A short list from your ratings"
+    {revisits.length > 0 && <><Shelf title="Rewatch" caption="A short list from your ratings"
       items={revisits.flatMap(item => {
         const title = titles.get(item.id);
         return title ? [{ title, state: item.state, context: 'rewatch' as const }] : [];
@@ -88,7 +89,7 @@ async function HomeArchive({ profile }: { profile: string }) {
           watch_completed: 'Watched', rewatch_completed: 'Rewatched', watch_date_unknown: 'Confirmed viewing',
           favorite_added: 'Loved', watchlist_added: 'Saved',
         } as Record<string, string>)[event.kind] ?? 'Rated';
-        return <li key={event.id}><Link href={`/catalog/${title.id}`}>
+        return <li key={event.id}><Link href={`/catalog/${title.id}`} prefetch={false}>
           <span className="recent-image">{image && <SafeImage alt="" src={image} mediaId={title.id} assetType="poster" queuePriority={6}
             fallbackSources={artworkFallbackSources('poster', [
               { provider: 'omdb', source: titles.get(title.id)?.omdbPosterUrl },
@@ -108,7 +109,7 @@ async function HomeTasteSidebar({ profile }: { profile: string }) {
   const directors = displayPeople(people.directors);
   const actors = displayPeople(people.actors);
   return <aside className="home-taste-sidebar">
-    <header className="taste-sidebar-heading"><span className="eyebrow">Your cinema, in focus</span>
+    <header className="taste-sidebar-heading"><span className="eyebrow">Cinema DNA</span>
       <p>{taste.summary}</p></header>
     <section className="sidebar-story-section">
       <div className="section-head"><h3>Your stories</h3></div>
@@ -133,7 +134,7 @@ async function HomeTasteSidebar({ profile }: { profile: string }) {
     <PeopleRail title={directors.label} role="director" people={directors.items} compact />
     <PeopleRail title={actors.label} role="actor" people={actors.items} compact />
     <footer className="taste-sidebar-actions">
-      <Link href="/taste/refine">Refine your taste</Link>
+      <Link href="/taste?edit=1">Refine your taste</Link>
       <Link href="/taste">View full profile</Link>
     </footer>
   </aside>;

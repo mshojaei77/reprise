@@ -3,21 +3,18 @@ import { Filter } from './filters';
 import { ActionForm } from './forms';
 import { FiGrid, FiList, FiSliders } from 'react-icons/fi';
 import { Empty, MediaCard, Pagination, Panel, hrefWith } from './ui';
-import { catalogFacets, pageNumber, param, titlesById, type Params } from '@/lib/cinema/catalog';
+import { catalogFacets, pageNumber, param, type Params } from '@/lib/cinema/catalog';
 import { changeCollection } from '@/lib/cinema/actions';
-import { collectionList, library, libraryTabs, type LibraryTab } from '@/lib/cinema/personal';
+import { library, libraryTabs, type LibraryTab } from '@/lib/cinema/personal';
 import { activeProfile } from '@/lib/local-session';
-import { SafeImage } from '@/components/cinema/safe-image';
-import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 
 export async function Library({ params, queue = false }: { params: Params; queue?: boolean }) {
   const profile = await activeProfile();
   const path = queue ? '/watchlist' : '/library';
   const requested = param(params, 'tab');
   const tab = queue ? 'watchlist' : Object.hasOwn(libraryTabs, requested) ? requested as LibraryTab : 'all';
-  const [results, lists, facets] = await Promise.all([library(profile, tab, params), collectionList(profile), catalogFacets()]);
+  const [results, facets] = await Promise.all([library(profile, tab, params), catalogFacets()]);
   const { rows, counts } = results;
-  const collectionTitles = await titlesById(lists.flatMap(list => list.cover ? [list.cover] : []));
   return <main className="cinema-page">
     <div className="cinema-stack">
       <header className="page-heading"><h1>{queue ? 'Watchlist' : 'Library'}</h1>
@@ -56,23 +53,8 @@ export async function Library({ params, queue = false }: { params: Params; queue
       </>}
     </div>
     {profile && !queue && <aside className="cinema-stack">
-      <Panel title="My collections">
-        {lists.length ? <div className="cinema-stack">{lists.map(list => {
-          const cover = list.cover ? collectionTitles.get(list.cover) : null;
-          const image = cover && (cover.backdropUrl ?? cover.posterUrl);
-          return <Link className="cinema-card" href={`/library/collections/${list.id}`} key={list.id}>
-            {image ? <SafeImage alt="" src={image} mediaId={cover?.id} assetType={cover?.backdropUrl ? 'backdrop' : 'poster'} queuePriority={3}
-              fallbackSources={cover?.backdropUrl ? artworkFallbackSources('backdrop', [
-                { provider: 'fanart', source: cover.fanartBackdropUrl },
-              ]) : artworkFallbackSources('poster', [
-                { provider: 'omdb', source: cover?.omdbPosterUrl },
-                { provider: 'fanart', source: cover?.fanartPosterUrl },
-              ])}
-              fallbackSrc={cover?.backdropUrl ? '/images/backdrop-fallback.svg' : undefined} fill unoptimized sizes="300px" />
-              : <span aria-hidden="true" className="placeholder-still" />}
-            <h3>{list.name}</h3><span className="cinema-meta">{list.count} titles</span>
-          </Link>;
-        })}</div> : <p>Give a group of films a home of its own.</p>}
+      <Panel title="Create a collection">
+        <p>Save a group of titles. Your collections stay linked below the navigation.</p>
         <details><summary>New collection</summary><ActionForm action={changeCollection} label="Create collection">
           <input type="hidden" name="operation" value="create" /><label>Name<input name="name" required maxLength={100} /></label>
         </ActionForm></details>

@@ -10,12 +10,25 @@ export default async function Statistics({ searchParams }: { searchParams: Promi
   const params = await searchParams;
   const candidate = param(params, 'range');
   const range: RatingTimelineRange = candidate === '12m' || candidate === '24m' ? candidate : 'all';
+  const requestedYear = Number(param(params, 'year'));
+  const replayYear = Number.isInteger(requestedYear) && requestedYear >= 1870 && requestedYear <= new Date().getUTCFullYear()
+    ? requestedYear : new Date().getUTCFullYear();
   const profile = await activeProfile();
-  const data = profile ? await summaries(profile, `statistics-v3:${range}`, range) : null;
+  const data = profile ? await summaries(profile, `statistics-v4:${range}:${replayYear}`, range, replayYear) : null;
   return <main className="cinema-page">
     <header className="page-heading"><h1>Statistics</h1><p>Your ratings and viewing activity.</p></header>
     {!data ? <Empty><Link className="cinema-text-link" href="/profile">Sign in to see your statistics</Link></Empty> : <>
       <Panel title="At a glance"><Metrics items={data.metrics} /></Panel>
+      <Panel title={`Watchify Replay · ${data.replay.year}`}>
+        {data.replay.watchEvents || data.replay.ratingCount ? <>
+          <p>Your year in cinema, based on saved ratings and confirmed viewing events.</p>
+          <Metrics items={[
+            ['Confirmed viewings', data.replay.watchEvents], ['Rewatches', data.replay.rewatches],
+            ['Ratings', data.replay.ratingCount], ['Average rating', data.replay.average],
+          ]} />
+          {data.replay.topGenre && <p>Your most-rated genre: <strong>{data.replay.topGenre}</strong>.</p>}
+        </> : <p>No ratings or confirmed viewing events are recorded for {data.replay.year}.</p>}
+      </Panel>
       <div className="analytics-grid">
         <Panel title="Rating distribution"><Histogram items={data.distribution} /></Panel>
         <Panel title="Movies and TV rated"><Bars items={data.types} /></Panel>
@@ -37,7 +50,7 @@ export default async function Statistics({ searchParams }: { searchParams: Promi
   </main>;
 }
 
-const summaries = revisionCache(async (profile, range: RatingTimelineRange) => {
+const summaries = revisionCache(async (profile, range: RatingTimelineRange, year: number) => {
   const { history } = await tasteSnapshot(profile);
   const watched = history.filter(item => item.state.watchCount > 0);
   const rated = history.filter(item => item.state.rating !== null);
@@ -52,6 +65,12 @@ const summaries = revisionCache(async (profile, range: RatingTimelineRange) => {
   const events = watched.reduce((n, item) => n + item.state.watchCount, 0);
   const rewatches = watched.reduce((n, item) => n + item.state.rewatchCount, 0);
   const high = rated.filter(item => (item.state.rating ?? 0) >= 8);
+  const yearly = history.filter(item => item.state.lastWatchedAt?.getUTCFullYear() === year);
+  const yearlyRated = rated.filter(item => item.state.ratedAt?.getUTCFullYear() === year);
+  const yearlyAverage = yearlyRated.length
+    ? (yearlyRated.reduce((total, item) => total + (item.state.rating ?? 0), 0) / yearlyRated.length).toFixed(2)
+    : '—';
+  const topGenre = tally(yearlyRated.flatMap(item => item.genres ?? []))[0]?.[0] ?? null;
   const languageNames = new Intl.DisplayNames('en', { type: 'language', fallback: 'code' });
   const metrics: [string, string | number][] = [['Rated titles', rated.length], ['Average rating', averageRating],
     ['Rated 8–10', high.length], ['Confirmed viewings', events], ['Rewatches', rewatches]];
@@ -60,6 +79,14 @@ const summaries = revisionCache(async (profile, range: RatingTimelineRange) => {
       rating: item.state.rating, ratedAt: item.state.ratedAt, genres: item.genres ?? [],
     }))),
     monthly: ratedByMonth,
+    replay: {
+      year,
+      watchEvents: yearly.reduce((total, item) => total + item.state.watchCount, 0),
+      rewatches: yearly.reduce((total, item) => total + item.state.rewatchCount, 0),
+      ratingCount: yearlyRated.length,
+      average: yearlyAverage,
+      topGenre,
+    },
      types: tally(rated.map(item => item.kind === 'movie' ? 'Movies' : 'TV Series')),
     genres: tally(rated.flatMap(item => item.genres ?? [])),
      eras: tally(rated.flatMap(item => item.releaseYear ? [`${Math.floor(item.releaseYear / 10) * 10}s`] : []))

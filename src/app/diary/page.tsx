@@ -6,16 +6,20 @@ import { FiEdit2, FiPlus } from 'react-icons/fi';
 import { editDiary } from '@/lib/cinema/actions';
 import { activity, pageNumber, param, type Params } from '@/lib/cinema/catalog';
 import { activeProfile } from '@/lib/local-session';
+import { EpisodeCalendar } from '@/components/cinema/episode-calendar';
 
 export default async function Diary({ searchParams }: { searchParams: Promise<Params> }) {
   const params = await searchParams;
   const profile = await activeProfile();
-  const entries = await activity(profile, 25, params);
+  const calendarView = param(params, 'view') === 'calendar';
+  const entries = calendarView ? [] : await activity(profile, 25, params);
   const allActivity = param(params, 'scope') === 'activity';
   return <main className="cinema-page">
-    <header className="page-heading"><h1>{allActivity ? 'Recent activity' : 'Diary'}</h1>
+    <header className="page-heading"><h1>Diary</h1>
       <div className="cinema-row"><Link className="cinema-button primary" href={profile ? '/quick-add?mode=search' : '/profile'}><FiPlus />{profile ? 'Log a viewing' : 'Sign in'}</Link>
-        {profile && <Link className="cinema-text-link" href={allActivity ? '/diary' : '/diary?scope=activity'}>{allActivity ? 'Viewing diary' : 'All activity'}</Link>}</div></header>
+        <Link className="cinema-text-link" href={calendarView ? '/diary' : '/diary?view=calendar'}>{calendarView ? 'Viewing diary' : 'TV schedule'}</Link>
+        {!calendarView && profile && <Link className="cinema-text-link" href={allActivity ? '/diary' : '/diary?scope=activity'}>{allActivity ? 'Viewing diary' : 'All activity'}</Link>}</div></header>
+    {calendarView ? <EpisodeCalendar /> : <>
     {profile && <>
       <form className="cinema-form" action="/diary"><input type="hidden" name="scope" value={allActivity ? 'activity' : ''} /><div className="cinema-filters">
         <label className="search-field">Find a title<input name="q" maxLength={100} defaultValue={param(params, 'q')} /></label>
@@ -35,7 +39,7 @@ export default async function Diary({ searchParams }: { searchParams: Promise<Pa
         return <li className="cinema-panel" key={event.id}>
           <p className="cinema-meta"><time dateTime={date}>{date}</time> · {label}
             {rating != null && ` · ${rating}/10`}</p>
-          <h2><Link className="cinema-text-link" href={`/catalog/${title.id}`}>{title.title}</Link></h2>
+          <h2><Link className="cinema-text-link" href={`/catalog/${title.id}`} prefetch={false}>{title.title}</Link></h2>
           {note && <p className="cinema-note">{note}</p>}
           {viewing && <details><summary className="cinema-button"><FiEdit2 /> Edit entry</summary>
             <ActionForm action={editDiary} label="Update entry">
@@ -51,6 +55,7 @@ export default async function Diary({ searchParams }: { searchParams: Promise<Pa
         </li>;
       })}</ol> : <Empty><p>No viewing entries match. Log a viewing or try a different filter.</p></Empty>}
       <Pagination path="/diary" params={params} page={pageNumber(params)} more={entries.length > 24} />
+    </>}
     </>}
   </main>;
 }

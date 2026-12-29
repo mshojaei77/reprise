@@ -35,7 +35,7 @@ export default async function QuickAdd({ searchParams }: { searchParams: Promise
     {title ? <div className="narrow-panel"><Panel title={title.title}><p>{metadata(title)}</p>
       <LogForm key={title.id} id={title.id} state={state} rewatch={param(params, 'rewatch') === '1'} />
       <div className="cinema-row"><Link className="cinema-text-link" href="/quick-add">Choose another title</Link>
-        <Link className="cinema-text-link" href={`/catalog/${title.id}`}>Open details</Link></div>
+        <Link className="cinema-text-link" href={`/catalog/${title.id}`} prefetch={false}>Open details</Link></div>
     </Panel></div> : mode === 'search' ? <>
       <form className="cinema-form cinema-panel" action="/quick-add"><input type="hidden" name="mode" value="search" /><div className="cinema-filters">
         <label className="search-field">Find a movie or series<input name="q" maxLength={100} defaultValue={query} /></label>
@@ -67,5 +67,5 @@ async function Deck({ profile, history, params }: { profile: string; history: bo
       ]) };
   }))).filter(item => item !== null);
   return <QuickDeck key={`${history}:${pageNumber(params)}:${cards[0]?.id}`} cards={cards}
-    history={history} next={history ? '/history-import' : '/discover'} />;
+    history={history} next={history ? '/settings?section=history-import' : '/discover'} />;
 }

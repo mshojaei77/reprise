@@ -5,22 +5,41 @@ import { FiSliders } from 'react-icons/fi';
 import { PeopleRail } from '@/components/cinema/people-rail';
 import { activeProfile } from '@/lib/local-session';
 import { titlesById } from '@/lib/cinema/catalog';
-import { isPersonalAccount, tastePreferencesReviewed } from '@/lib/cinema/personal';
+import { explicitPreferences, isPersonalAccount, signals, tastePreferencesReviewed } from '@/lib/cinema/personal';
 import { displayPeople, personalPeople } from '@/lib/cinema/people';
-import { initialPreferenceReview } from '@/lib/cinema/preference-catalog';
+import { combinePreferenceOptions, initialPreferenceReview } from '@/lib/cinema/preference-catalog';
 import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
-import { Shelf } from '@/components/cinema/ui';
+import { Panel, Shelf } from '@/components/cinema/ui';
 import { artworkFallbackSources } from '@/lib/providers/resolve-field';
+import { TastePreferenceEditor } from '@/components/cinema/taste-preference-editor';
 
-export default async function Taste() {
+export default async function Taste({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const profile = await activeProfile();
+  const params = await searchParams;
+  const edit = params.edit === '1';
   return <main className="cinema-page">
     <header className="page-heading"><span className="eyebrow">Your cinematic identity</span>
       <h1>Cinema DNA</h1></header>
     {profile ? <Suspense fallback={<div className="cinema-skeleton hero-skeleton" role="status" aria-label="Loading core interests" />}>
       <TastePortrait profile={profile} />
     </Suspense> : <Link className="cinema-button primary" href="/profile">Sign in</Link>}
+    {profile && edit && <TastePreferences profile={profile} />}
   </main>;
+}
+
+async function TastePreferences({ profile }: { profile: string }) {
+  const [history, saved, isPersonal, reviewed] = await Promise.all([
+    signals(profile), explicitPreferences(profile), isPersonalAccount(profile), tastePreferencesReviewed(profile),
+  ]);
+  const current = saved.map(item => ({ dimension: item.dimension, value: item.value, state: item.state }));
+  const initial = initialPreferenceReview(current, reviewed, isPersonal);
+  const options = combinePreferenceOptions(initial, history);
+  const showSuggestions = isPersonal && !reviewed && !saved.length;
+  return <section id="preferences" className="narrow-panel"><Panel title="Refine your taste">
+    <p>{showSuggestions ? 'Suggested selections are not saved until you confirm them.' :
+      'These choices influence discovery without rewriting ratings or learned evidence.'}</p>
+    <TastePreferenceEditor options={options} initial={initial} />
+  </Panel></section>;
 }
 
 async function TastePortrait({ profile }: { profile: string }) {
@@ -52,7 +71,7 @@ async function TastePortrait({ profile }: { profile: string }) {
   return <>
     <section className="taste-identity"><div><h2>{summary}</h2>
       <p>{suggested ? 'Review your suggested interests to make this profile yours.' : 'Your choices and ratings both shape what you see.'}</p></div>
-      <Link className="cinema-button primary" href="/taste/refine"><FiSliders /> Refine your taste</Link></section>
+      <Link className="cinema-button primary" href="/taste?edit=1"><FiSliders /> Refine your taste</Link></section>
     <section>
       <div className="section-head"><h2>{suggested ? 'Suggested for you to review' : 'Selected by you'}</h2></div>
       {selected.length ? <div className="taste-interest-chips">{selected.map(item =>

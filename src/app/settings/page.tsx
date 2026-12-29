@@ -1,4 +1,14 @@
 import Link from 'next/link';
+import { Suspense } from 'react';
+import { cacheStats, configureCache } from '@/lib/media/demand-cache';
+import { revalidatePath } from 'next/cache';
+
+async function cacheAction(form:FormData) {
+  'use server';
+  if (!await activeProfile() || !process.env.REPRISE_ASSET_DIR) return;
+  await configureCache(String(form.get('action')));
+  revalidatePath('/settings');
+}
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { access } from 'node:fs/promises';
@@ -10,6 +20,8 @@ import { activeProfile } from '@/lib/local-session';
 import { isOffline } from '@/lib/offline';
 import { providerRegistry, providerCredentialsConfigured } from '@/lib/providers/registry';
 import { providerHealthSnapshot } from '@/lib/providers/health';
+import { HistoryImportSection } from '@/components/cinema/history-import-section';
+import type { Params } from '@/lib/cinema/catalog';
 
 async function saveAppearance(_: { message: string; error?: boolean }, form: FormData) {
   'use server';
@@ -22,16 +34,18 @@ async function saveAppearance(_: { message: string; error?: boolean }, form: For
   return { message: 'Appearance saved for this browser.' };
 }
 
-export default async function Settings() {
-  if (!await activeProfile()) redirect('/profile');
+export default async function Settings({ searchParams }: { searchParams: Promise<Params> }) {
+  const profile = await activeProfile();
+  if (!profile) redirect('/profile');
+  const params = await searchParams;
+  const section = typeof params.section === 'string' ? params.section : '';
   const density = (await cookies()).get('reprise_density')?.value ?? 'comfortable';
   const recommender = Boolean(process.env.RECOMMENDER_URL && process.env.RECOMMENDER_API_TOKEN);
   const assets = process.env.REPRISE_ASSET_DIR;
-  const assetAvailable = assets ? await access(assets).then(() => true, () => false) : false;
-  const providerHealth = await providerHealthSnapshot();
   return <main className="cinema-page">
-    <header className="page-heading"><h1>Settings</h1><p>Your account, display, and archive.</p></header>
+    <header className="page-heading"><h1>Settings</h1><p>Watchify · Cinema, tuned to you.</p></header>
     <div className="analytics-grid">
+      {assets && <Suspense fallback={null}><ArtworkCacheSettings /></Suspense>}
       <Panel title="Account"><Link className="cinema-button" href="/profile"><FiUser /> Manage session</Link></Panel>
       <Panel title="Appearance">
         <ActionForm action={saveAppearance} label="Save appearance">
@@ -43,12 +57,47 @@ export default async function Settings() {
       <Panel title="Imported viewing history">
         <p>Confirm which films and series you remember watching.</p>
         <Link className="cinema-button primary" href="/quick-add?mode=history"><FiClock /> Review title by title</Link>
-        <Link className="cinema-text-link" href="/history-import">Manage import decisions</Link>
+        <Link className="cinema-text-link" href="/settings?section=history-import">Manage import decisions</Link>
       </Panel>
     </div>
-    <details className="cinema-panel" id="integrations">
+    {section === 'history-import' && <HistoryImportSection profile={profile} params={params} />}
+    <details className="cinema-panel" id="integrations" open={section === 'integrations'}>
       <summary>Provider integrations</summary>
-      <div className="cinema-stack">
+      <Suspense fallback={null}><ProviderDiagnostics /></Suspense>
+    </details>
+    <details className="cinema-panel" id="data"><summary>Installation and import tools</summary>
+      <Suspense fallback={null}><InstallationTools assets={assets} recommender={recommender} /></Suspense>
+    </details>
+  </main>;
+}
+
+async function ArtworkCacheSettings() {
+  const cache = await cacheStats();
+  return <Panel title="Artwork Cache">
+        <p>{(cache.usage/1048576).toFixed(1)} / {cache.limit/1048576} MiB · {cache.files.toLocaleString()} indexed files</p>
+        {cache.readOnly && <p>The web delivery cache is read-only; persistent artwork is managed by the background worker.</p>}
+        <meter min="0" max={cache.limit} value={cache.usage} aria-label="Storage used"/>
+        <p>{cache.hits+cache.misses ? Math.round(cache.hits*100/(cache.hits+cache.misses))+'% server hits' : 'Awaiting requests'} · {cache.waiting} waiting · {cache.active[0]} active · {cache.active[1]} background</p>
+        <form action={cacheAction} className="cinema-row">
+          <select name="action" aria-label="Storage limit" defaultValue={cache.limit/1048576} disabled={cache.readOnly}>
+            {[512,1024,2048].map(size=><option key={size} value={size}>{size} MiB</option>)}
+          </select><button className="cinema-button" disabled={cache.readOnly}>Apply budget</button>
+          <button value="toggle" className="cinema-button" formAction={async () => {
+            'use server';
+            if (await activeProfile()) { await configureCache('toggle'); revalidatePath('/settings'); }
+          }}>{cache.paused ? 'Resume' : 'Pause'} prefetch</button>
+        </form>
+        <form action={cacheAction}><button name="action" value="clear" className="cinema-button"
+          disabled={cache.readOnly}>Clear unused cache</button></form>
+        <details><summary>Advanced diagnostics</summary><p>{cache.upstream} provider requests · {cache.joined} shared · {cache.failures} failures · {cache.evictions} evictions</p>
+          <p>Last recovery {cache.lastRecovery ? new Date(cache.lastRecovery).toISOString() : 'No recovery recorded'}</p>
+          {Object.entries(cache.hosts).map(([name,value])=><p key={name}>{name} · {value.errors ? 'Retrying' : 'Connected'}</p>)}</details>
+      </Panel>;
+}
+
+async function ProviderDiagnostics() {
+  const providerHealth = await providerHealthSnapshot();
+  return <div className="cinema-stack">
         <p>Provider metadata and artwork are cached and refreshed according to each provider’s policy. Credentials are shown as configured status only.</p>
         <div className="cinema-grid">
           {providerRegistry.map(provider => {
@@ -75,20 +124,22 @@ export default async function Settings() {
             </section>;
           })}
         </div>
-        <p>Local artwork cache: {providerHealth.cacheFiles} files · {Math.round(providerHealth.cacheBytes / 1024 / 1024)} MB ·
+        <p>Artwork worker index: {providerHealth.cacheFiles} files · {Math.round(providerHealth.cacheBytes / 1024 / 1024)} MB ·
           {providerHealth.artworkByType.poster ?? 0} posters · {providerHealth.artworkByType.backdrop ?? 0} backdrops ·
           {providerHealth.artworkByType.portrait ?? 0} portraits · {providerHealth.artworkByType.episode ?? 0} episode stills.</p>
         <p>OMDb worker requests today: {providerHealth.omdbRequests}/{providerHealth.dailyLimit}.</p>
         <p>Watchmode credits this UTC month: {providerHealth.watchmodeCreditsUsed}/{providerHealth.watchmodeCreditLimit}.
           The worker requests availability only for mapped IMDb titles and caches non-image rows for up to 30 days.</p>
         <RepairArtworkControl />
-      </div>
-    </details>
-    <details className="cinema-panel" id="data"><summary>Installation and import tools</summary>
+      </div>;
+}
+
+async function InstallationTools({ assets, recommender }: { assets?: string; recommender: boolean }) {
+  const assetAvailable = assets ? await access(assets).then(() => true, () => false) : false;
+  return <>
       <div className="analytics-grid"><Panel title="Metadata providers"><p>{isOffline() ? 'Offline mode is active. External metadata requests are blocked.' :
         'External metadata is enabled for this installation.'}</p>
-        <p>Local posters and backdrops: {assetAvailable ? 'asset mount available' : 'asset mount unavailable'}.</p>
-        {!isOffline() && <Link className="cinema-button" href="/provider">Browse TMDB</Link>}</Panel>
+        <p>Local posters and backdrops: {assetAvailable ? 'asset mount available' : 'asset mount unavailable'}.</p></Panel>
       <Panel title="Local recommender"><p>{recommender ? 'A local service endpoint is configured.' : 'No recommender endpoint is configured.'}</p>
         <p>Semantic search needs an indexed catalog and the pinned local MiniLM encoder. Rewatch ranking uses its separate viewing-history heuristic.</p></Panel>
       <Panel title="Artwork and data credits">
@@ -107,6 +158,5 @@ export default async function Settings() {
         <p>Replace <code>json</code> with <code>csv</code>, <code>imdb</code>, <code>letterboxd</code>, or <code>trakt</code> as appropriate. Catalog imports do not import personal history.</p>
       </details>
       </Panel>
-    </details>
-  </main>;
+  </>;
 }

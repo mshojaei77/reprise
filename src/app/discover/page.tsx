@@ -12,10 +12,12 @@ import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
 import { storyThemeOptions } from '@/lib/cinema/story-themes';
 import { scoreTasteCandidate } from '@/lib/cinema/taste-model';
 import { traktRelatedPicks } from '@/lib/cinema/trakt-discovery';
+import { MixCovers } from '@/components/cinema/mix-covers';
 
 export default async function Discover({ searchParams }: { searchParams: Promise<Params> }) {
   const [params, profile] = await Promise.all([searchParams, activeProfile()]);
   const query = param(params, 'q', 200);
+  const view = param(params, 'view');
   const filtered = Boolean(query || ['kind', 'genre', 'year', 'runtime', 'story', 'theme', 'mood', 'language', 'director', 'actor', 'sort', 'page', 'browse']
     .some(key => param(params, key)));
   return <main className="cinema-page">
@@ -35,10 +37,19 @@ export default async function Discover({ searchParams }: { searchParams: Promise
     </form>
     <nav className="cinema-row" aria-label="Explore the catalog">
       {([['movie', 'Movies'], ['series', 'TV Series'], ['anime', 'Anime']] as const).map(([kind, label]) =>
-        <Link key={kind} className="cinema-button" href={hrefWith('/discover', params, { kind, page: '' })}
+        <Link key={kind} className="cinema-button" prefetch={false}
+          href={hrefWith('/discover', params, { kind, page: '' })}
           aria-current={param(params, 'kind') === kind ? 'page' : undefined}>{label}</Link>)}
-      <Link className="cinema-text-link" href="/discover?browse=1">Browse all</Link>
-      {filtered && <Link className="cinema-text-link" href="/discover">Clear filters</Link>}
+      <Link className="cinema-text-link" href="/discover?browse=1" prefetch={false}>Browse all</Link>
+      {filtered && <Link className="cinema-text-link" href="/discover" prefetch={false}>Clear filters</Link>}
+    </nav>
+    <nav className="cinema-row" aria-label="Personal discovery">
+      {!view ? <>
+        <Link className="cinema-text-link" href="/discover?view=mixes">Cinema Mixes</Link>
+        <Link className="cinema-text-link" href="/discover?view=weekly">Weekly Discoveries</Link>
+        <Link className="cinema-text-link" href="/discover?view=premieres">Premiere Radar</Link>
+        <Link className="cinema-text-link" href="/discover?view=creators">Creators</Link>
+      </> : <Link className="cinema-text-link" href="/discover">All discovery</Link>}
     </nav>
     {filtered && <nav className="active-filter-chips" aria-label="Active filters">
       {(['kind', 'story', 'genre', 'theme', 'mood', 'language', 'director', 'actor', 'year', 'runtime', 'sort'] as const)
@@ -47,13 +58,13 @@ export default async function Discover({ searchParams }: { searchParams: Promise
           const value = param(params, key);
           const storyLabel = key === 'story' ? storyThemeOptions().find(([id]) => id === value)?.[1] : undefined;
           const label = storyLabel ?? (key === 'kind' ? ({ movie: 'Movies', series: 'TV Series' } as Record<string, string>)[value] : value);
-          return <Link key={key} className="active-filter-chip"
+          return <Link key={key} className="active-filter-chip" prefetch={false}
             href={hrefWith('/discover', params, { [key]: '', page: '' })}
             aria-label={`Remove ${key} filter ${label}`}>{label} <span aria-hidden="true">×</span></Link>;
         })}
     </nav>}
     <Suspense key={JSON.stringify(params)} fallback={<div className="cinema-skeleton hero-skeleton" role="status" aria-label="Loading titles" />}>
-      {filtered ? <Results params={params} query={query} /> : <Explore profile={profile} />}
+      {filtered ? <Results params={params} query={query} /> : <Explore profile={profile} view={view} seed={param(params, 'seed')} />}
     </Suspense>
   </main>;
 }
@@ -86,7 +97,12 @@ async function Results({ params, query }: { params: Params; query: string }) {
   </section>;
 }
 
-async function Explore({ profile }: { profile?: string }) {
+async function Explore({ profile, view, seed }: { profile?: string; view: string; seed: string }) {
+  if (view === 'mixes') return <MixCovers profile={profile ?? ''} />;
+  if (view === 'weekly') return <RecommendationView profile={profile} title="Weekly Discoveries" />;
+  if (view === 'premieres') return <PremiereRadar profile={profile} />;
+  if (view === 'creators') return <CreatorDiscovery profile={profile} />;
+  if (view === 'radio') return <CinemaRadio profile={profile} seed={seed} />;
   const [matches, gems, snapshot, people, trakt] = await Promise.all([
     personalMatches(profile), hiddenGems(profile), profile ? tasteSnapshot(profile) : null,
     profile ? personalPeople(profile) : null,
@@ -112,7 +128,7 @@ async function Explore({ profile }: { profile?: string }) {
     <Shelf title="More to explore" items={more} />
     {trakt.length > 0 && <section>
       <Shelf title="Related on Trakt" caption="Community related titles matched to your local catalog." items={trakt} />
-      <p className="cinema-meta">Related-title discovery from <a href="https://trakt.tv" rel="noreferrer">Trakt</a>. Your ratings stay in Reprise.</p>
+      <p className="cinema-meta">Related-title discovery from <a href="https://trakt.tv" rel="noreferrer">Trakt</a>. Your ratings stay in Watchify.</p>
     </section>}
     <Shelf title="Hidden gems" items={gems.filter(title => !used.has(title.id) && (!snapshot ||
       !scoreTasteCandidate(snapshot.taste, { ...title, mediaId: title.id }, snapshot.preferences).excluded))
@@ -120,4 +136,66 @@ async function Explore({ profile }: { profile?: string }) {
     <PeopleRail title={directors.label} role="director" people={directors.items} />
     <PeopleRail title={actors.label} role="actor" people={actors.items} />
   </>;
+}
+
+async function RecommendationView({ profile, title }: { profile?: string; title: string }) {
+  const matches = await personalMatches(profile, 18);
+  const titles = await titlesById(matches.map(match => match.id));
+  const items = matches.flatMap(match => {
+    const item = titles.get(match.id);
+    return item ? [{ title: item, description: match.short_reason, reason: match.explanation }] : [];
+  });
+  return <section><div className="section-head"><h2>{title}</h2><p>Fresh picks from your current taste profile.</p></div>
+    {items.length ? <Shelf title="Picked for you" items={items.slice(0, 12)} /> :
+      <p>There are no current recommendations. Add a few ratings to shape this list.</p>}
+  </section>;
+}
+
+async function PremiereRadar({ profile }: { profile?: string }) {
+  const matches = await personalMatches(profile, 120);
+  const titles = await titlesById(matches.map(match => match.id));
+  const today = new Date().toISOString().slice(0, 10);
+  const upcoming = matches.flatMap(match => {
+    const title = titles.get(match.id);
+    const release = title?.releaseDate ? String(title.releaseDate).slice(0, 10) : '';
+    return title && release > today ? [{ title, description: `${release} · ${match.short_reason}`, reason: match.explanation }] : [];
+  }).sort((a, b) => String(a.title.releaseDate).localeCompare(String(b.title.releaseDate))).slice(0, 12);
+  return <section><div className="section-head"><h2>Premiere Radar</h2><p>Upcoming titles already in your personalized recommendation set.</p></div>
+    {upcoming.length ? <Shelf title="Coming up" items={upcoming} /> :
+      <p>No upcoming release dates are available in your current recommendations. <Link className="cinema-text-link" href="/discover?browse=1">Browse the catalog</Link>.</p>}
+  </section>;
+}
+
+async function CreatorDiscovery({ profile }: { profile?: string }) {
+  if (!profile) return <p>Sign in to see creators connected to your ratings.</p>;
+  const people = await personalPeople(profile);
+  const directors = displayPeople(people.directors);
+  const actors = displayPeople(people.actors);
+  return <section><div className="section-head"><h2>Creators in your cinema</h2></div>
+    <PeopleRail title={directors.label} role="director" people={directors.items} />
+    <PeopleRail title={actors.label} role="actor" people={actors.items} />
+  </section>;
+}
+
+async function CinemaRadio({ profile, seed }: { profile?: string; seed: string }) {
+  if (!profile) return <p>Sign in to start Cinema Radio from your personalized recommendations.</p>;
+  if (!seed) return <p>Open a movie, series, or anime and choose “Start Cinema Radio” to find related titles.</p>;
+  const matches = await personalMatches(profile, 120);
+  const titles = await titlesById([...matches.map(match => match.id), seed]);
+  const source = titles.get(seed);
+  if (!source) return <p>This title is not in the local catalog. Search Discover to choose another starting point.</p>;
+  const related = matches.flatMap(match => {
+    if (match.id === seed) return [];
+    const title = titles.get(match.id);
+    if (!title) return [];
+    const shared = [...(title.themes ?? []).filter(value => source.themes?.includes(value)),
+      ...(title.genres ?? []).filter(value => source.genres?.includes(value)),
+      ...(title.directors ?? []).filter(value => source.directors?.includes(value)),
+      ...(title.actors ?? []).filter(value => source.actors?.includes(value))];
+    return shared.length ? [{ title, description: `Related through ${[...new Set(shared)].slice(0, 2).join(' · ')}`, reason: match.explanation }] : [];
+  }).slice(0, 12);
+  return <section><div className="section-head"><h2>Cinema Radio · {source.title}</h2></div>
+    {related.length ? <Shelf title="A continuous thread through your taste" items={related} /> :
+      <p>No related recommendations are available for this title yet.</p>}
+  </section>;
 }
