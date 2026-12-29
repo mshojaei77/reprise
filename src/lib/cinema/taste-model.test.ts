@@ -30,11 +30,13 @@ describe('multi-interest taste model', () => {
     const crime = profile.features.find(item => item.dimension === 'genre' && item.value === 'Crime')!;
 
     expect(adventure.positiveCount).toBe(20);
+    expect(adventure.independentPositiveTitleCount).toBe(20);
     expect(adventure.independentPositiveSupport).toBe(20);
     expect(adventure.weightedPositiveSupport).toBe(20);
     expect(crime.positiveCount).toBe(1);
+    expect(crime.independentPositiveTitleCount).toBe(1);
     expect(crime.weightedPositiveSupport).toBe(1.2);
-    expect(adventure.positiveStrength).toBeGreaterThan(crime.positiveStrength * 5);
+    expect(adventure.positiveStrength).toBeGreaterThan(crime.positiveStrength * 3.5);
     expect(profile.positiveInterests.some(item => item.dimension === 'genre' && item.value === 'Crime')).toBe(false);
   });
 
@@ -76,6 +78,7 @@ describe('multi-interest taste model', () => {
 
     const crime = profile.features.find(item => item.dimension === 'genre' && item.value === 'Crime');
     expect(crime?.count).toBe(10);
+    expect(crime?.independentPositiveTitleCount).toBe(2);
     expect(crime?.effectiveSupport).toBeLessThan(5);
     expect(crime?.effectiveSupport).toBeGreaterThan(2);
   });

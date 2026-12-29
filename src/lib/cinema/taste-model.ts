@@ -1,5 +1,9 @@
-export const TASTE_PROFILE_VERSION = 'multi-interest-taste-v2-evidence';
+import { classifyStoryFeatures } from './story-themes';
+
+export const TASTE_PROFILE_VERSION = 'multi-interest-taste-v4-evaluated';
 export const POSITIVE_RATING_ALPHA = 0.1;
+export const DEFAULT_SPECIFICITY_DAMPING = 0.35;
+export const FEATURE_SCHEMA_VERSION = 'cinema-features-v2';
 
 export type TasteDimension =
   | 'genre'
@@ -9,11 +13,41 @@ export type TasteDimension =
   | 'mediaType'
   | 'language'
   | 'era'
-  | 'creator';
+  | 'creator'
+  | 'writer'
+  | 'studio'
+  | 'network'
+  | 'country'
+  | 'franchise'
+  | 'character'
+  | 'animeTheme'
+  | 'animeDemographic';
 
 export type PreferenceState = 'strong' | 'interested' | 'neutral' | 'less' | 'excluded';
 
-export type TasteFeature = { dimension: TasteDimension; value: string };
+export type FeatureAssignmentInput = {
+  dimension: TasteDimension;
+  value: string;
+  sourceProvider: string;
+  sourceField: string;
+  sourceReference: string;
+  confidence: number;
+  relevanceStrength: number | null;
+  extractionMethod: 'provider' | 'normalization' | 'inference' | 'derived';
+};
+
+export type FeatureProvenance = Omit<FeatureAssignmentInput, 'dimension' | 'value'> & {
+  canonicalMediaId: string;
+  featureId: string;
+  featureSchemaVersion: typeof FEATURE_SCHEMA_VERSION;
+};
+
+export type MediaFeatureSources = Partial<Record<
+  'genres' | 'themes' | 'moods' | 'directors' | 'actors' | 'language' | 'overview',
+  string
+>>;
+
+export type TasteFeature = { dimension: TasteDimension; value: string; provenance?: readonly FeatureProvenance[] };
 
 export type TasteEvidence = {
   mediaId: string;
@@ -36,11 +70,14 @@ export type TasteEvidence = {
   parentSeriesId?: string | null;
   collectionId?: string | null;
   groupId?: string | null;
+  featureSources?: MediaFeatureSources;
+  featureAssignments?: readonly FeatureAssignmentInput[];
 };
 
 type FeatureSource = Omit<TasteEvidence, 'rating'> & { rating?: number | null };
 type RatedEvidence = TasteEvidence & { rating: number };
 type RatedEvidenceWeight = { item: RatedEvidence; weight: number };
+type RatedFeatureEvidence = RatedEvidenceWeight & { feature: TasteFeature };
 
 export type ExplicitTastePreference = {
   dimension: TasteDimension;
@@ -54,6 +91,7 @@ export type FeatureEvidence = TasteFeature & {
   totalRatedSupport: number;
   strongPositiveCount: number;
   positiveCount: number;
+  independentPositiveTitleCount: number;
   negativeCount: number;
   neutralCount: number;
   explicitPositiveCount: number;
@@ -66,6 +104,7 @@ export type FeatureEvidence = TasteFeature & {
   negativeRatingRate: number | null;
   adjustedPositiveRate: number | null;
   featureSpecificity: number;
+  sourceEvidence: FeatureProvenance[];
   average: number | null;
   adjustedAverage: number | null;
   relativeAffinity: number | null;
@@ -81,6 +120,7 @@ export type FeatureEvidence = TasteFeature & {
 export type TasteProfile = {
   version: typeof TASTE_PROFILE_VERSION;
   ratingAlpha: number;
+  specificityDamping: number;
   baseline: number | null;
   ratedCount: number;
   effectiveRatedSupport: number;
@@ -93,7 +133,7 @@ export type TasteProfile = {
 export type TasteCandidate = Pick<
   TasteEvidence,
   'mediaId' | 'title' | 'genres' | 'themes' | 'moods' | 'directors' | 'actors' |
-  'language' | 'kind' | 'sourceType' | 'overview' | 'releaseYear'
+  'language' | 'kind' | 'sourceType' | 'overview' | 'releaseYear' | 'featureSources' | 'featureAssignments'
 >;
 
 export type TasteCandidateScore = {
@@ -110,7 +150,7 @@ export type TasteCandidateScore = {
   reasons: string[];
 };
 
-const priorStrength = 3;
+const priorStrength = 1;
 const breadthSaturation = 20;
 const placeholderFeatures = new Set(['', 'n/a', 'na', 'unknown', 'not available', 'undefined', 'null']);
 const validRatings = (rating: number | null): rating is number =>
@@ -140,24 +180,92 @@ function titleFeatures(item: FeatureSource): TasteFeature[] {
   const genres = cleanValues(item.genres);
   const themes = cleanValues(item.themes);
   const moods = cleanValues(item.moods);
+  const canonicalThemeByTerm = new Map<string, string>();
+  for (const feature of classifyStoryFeatures(themes, item.overview ?? '')) {
+    for (const term of feature.sourceTerms) canonicalThemeByTerm.set(term.toLocaleLowerCase('en-US'), feature.displayLabel);
+  }
+  const normalizedThemes = themes.map(value => canonicalThemeByTerm.get(value.toLocaleLowerCase('en-US')) ?? value);
   const allText = [
     item.title ?? '',
     ...themes,
     ...moods,
     item.overview ?? '',
   ].join(' ').toLocaleLowerCase('en-US');
-  const keywordText = [...themes, ...moods].join(' ').toLocaleLowerCase('en-US');
+  const keywordText = [...normalizedThemes, ...moods].join(' ').toLocaleLowerCase('en-US');
   const normalizedGenres = new Set(genres.map(value => value.toLocaleLowerCase('en-US')));
   const documentary = /documentary|docuseries/i.test(item.sourceType ?? '') ||
     normalizedGenres.has('documentary');
-  const features: TasteFeature[] = genres.map(value => ({ dimension: 'genre', value }));
-  features.push(...themes.map(value => ({ dimension: 'theme' as const, value })));
-  features.push(...cleanValues(item.directors).map(value => ({ dimension: 'creator' as const, value })));
-  features.push(...cleanValues(item.actors).map(value => ({ dimension: 'creator' as const, value })));
+  const features = new Map<string, TasteFeature>();
+  const add = (dimension: TasteDimension, value: string, assignment: Omit<FeatureAssignmentInput, 'dimension' | 'value'>) => {
+    const clean = normalized(value);
+    if (!clean || placeholderFeatures.has(clean.toLocaleLowerCase('en-US'))) return;
+    const key = featureKey({ dimension, value: clean });
+    const provenance: FeatureProvenance = {
+      ...assignment,
+      canonicalMediaId: item.mediaId,
+      featureId: key,
+      featureSchemaVersion: FEATURE_SCHEMA_VERSION,
+      confidence: clamp(assignment.confidence, 0, 1),
+      relevanceStrength: assignment.relevanceStrength === null ? null : clamp(assignment.relevanceStrength, 0, 1),
+    };
+    const existing = features.get(key);
+    if (!existing) {
+      features.set(key, { dimension, value: clean, provenance: [provenance] });
+      return;
+    }
+    const seen = new Set((existing.provenance ?? []).map(source =>
+      `${source.sourceProvider}/${source.sourceField}/${source.sourceReference}`));
+    if (seen.has(`${provenance.sourceProvider}/${provenance.sourceField}/${provenance.sourceReference}`)) return;
+    features.set(key, { ...existing, provenance: [...(existing.provenance ?? []), provenance] });
+  };
+  const providerSource = (field: string) => item.featureSources?.[
+    field as keyof NonNullable<TasteEvidence['featureSources']>
+  ] ?? 'tmdb';
+  const providerAssignment = (sourceProvider: string, sourceField: string, confidence: number): Omit<FeatureAssignmentInput, 'dimension' | 'value'> => ({
+    sourceProvider,
+    sourceField,
+    sourceReference: `${sourceProvider}:${item.mediaId}:${sourceField}`,
+    confidence,
+    relevanceStrength: null,
+    extractionMethod: 'provider',
+  });
 
-  const addSubgenre = (value: string) => features.push({ dimension: 'subgenre', value });
+  for (const value of genres) add('genre', value, providerAssignment(providerSource('genres'), 'genres', 0.95));
+  for (const value of normalizedThemes) add('theme', value, providerAssignment(providerSource('themes'), 'keywords', 0.9));
+  for (const value of moods) add('theme', value, providerAssignment(providerSource('moods'), 'moods', 0.8));
+  for (const feature of classifyStoryFeatures([], item.overview ?? '')) {
+    add('theme', feature.displayLabel, {
+      sourceProvider: 'watchify',
+      sourceField: 'overview',
+      sourceReference: `catalog:${item.mediaId}:overview`,
+      confidence: 0.65,
+      relevanceStrength: null,
+      extractionMethod: 'inference',
+    });
+  }
+  for (const value of cleanValues(item.directors)) add('creator', value, providerAssignment(providerSource('directors'), 'directors', 0.95));
+  for (const value of cleanValues(item.actors)) add('creator', value, providerAssignment(providerSource('actors'), 'cast', 0.9));
+  for (const assignment of item.featureAssignments ?? []) {
+    add(assignment.dimension, assignment.value, {
+      sourceProvider: assignment.sourceProvider,
+      sourceField: assignment.sourceField,
+      sourceReference: assignment.sourceReference,
+      confidence: assignment.confidence,
+      relevanceStrength: assignment.relevanceStrength,
+      extractionMethod: assignment.extractionMethod,
+    });
+  }
+
+  const addSubgenre = (value: string) => add('subgenre', value, {
+    sourceProvider: 'watchify',
+    sourceField: 'normalized keywords and overview',
+    sourceReference: `catalog:${item.mediaId}:story-text`,
+    confidence: 0.55,
+    relevanceStrength: null,
+    extractionMethod: 'inference',
+  });
   const hasGenre = (value: string) => normalizedGenres.has(value);
-  const animeKeyword = /\banime\b|\bmanga\b|japanese animation/.test(keywordText);
+  const animeKeyword = /\banime\b|\bmanga\b|japanese animation/.test(keywordText) || /\banime\b/i.test(item.sourceType ?? '');
   if (animeKeyword) {
     addSubgenre('Anime');
     if (hasGenre('action')) addSubgenre('Action Anime');
@@ -181,23 +289,27 @@ function titleFeatures(item: FeatureSource): TasteFeature[] {
   const genreValues = [...normalizedGenres].sort();
   for (let left = 0; left < genreValues.length; left += 1) {
     for (let right = left + 1; right < genreValues.length; right += 1) {
-      features.push({
-        dimension: 'combination',
-        value: `${capitalize(genreValues[left])} + ${capitalize(genreValues[right])}`,
+      add('combination', `${capitalize(genreValues[left])} + ${capitalize(genreValues[right])}`, {
+        sourceProvider: 'watchify',
+        sourceField: 'genres',
+        sourceReference: `catalog:${item.mediaId}:genre-combination`,
+        confidence: 0.7,
+        relevanceStrength: null,
+        extractionMethod: 'derived',
       });
     }
   }
   if (item.kind) {
     const mediaType = item.kind === 'movie' ? 'Movie' : item.kind === 'episode' ? 'TV Episode'
       : item.kind === 'season' ? 'TV Season' : 'TV Series';
-    features.push({ dimension: 'mediaType', value: mediaType });
+    add('mediaType', mediaType, providerAssignment('catalog', 'media kind', 0.95));
   }
-  if (item.language) features.push({ dimension: 'language', value: normalized(item.language) });
+  if (item.language) add('language', item.language, providerAssignment(providerSource('language'), 'original language', 0.95));
   if (item.releaseYear && item.releaseYear >= 1870) {
-    features.push({ dimension: 'era', value: `${Math.floor(item.releaseYear / 10) * 10}s` });
+    add('era', `${Math.floor(item.releaseYear / 10) * 10}s`, providerAssignment('catalog', 'release year', 0.9));
   }
 
-  return [...new Map(features.map(feature => [featureKey(feature), feature])).values()];
+  return [...features.values()];
 }
 
 function capitalize(value: string) {
@@ -205,7 +317,7 @@ function capitalize(value: string) {
 }
 
 export function classifyCinematicFeatures(item: FeatureSource): TasteFeature[] {
-  return titleFeatures(item);
+  return titleFeatures(item).map(({ dimension, value }) => ({ dimension, value }));
 }
 
 function clamp(value: number, min: number, max: number) {
@@ -223,8 +335,12 @@ export function buildTasteProfile(
   evidence: readonly TasteEvidence[],
   prior = priorStrength,
   ratingAlpha = POSITIVE_RATING_ALPHA,
+  specificityDamping = DEFAULT_SPECIFICITY_DAMPING,
 ): TasteProfile {
   if (!Number.isFinite(prior) || prior < 0) throw new RangeError('Taste prior must be nonnegative.');
+  if (!Number.isFinite(specificityDamping) || specificityDamping < 0 || specificityDamping > 1) {
+    throw new RangeError('Specificity damping must be between 0 and 1.');
+  }
   positiveRatingWeight(8, ratingAlpha);
   const unique = [...new Map(evidence.map(item => [item.mediaId, item])).values()];
   const groupCounts = new Map<string, number>();
@@ -238,19 +354,22 @@ export function buildTasteProfile(
   const baselinePositiveRate = effectiveRatedSupport
     ? rated.reduce((sum, item) => sum + (item.rating >= 8 ? weights.get(item.mediaId) ?? 1 : 0), 0) / effectiveRatedSupport
     : 0;
-  const buckets = new Map<string, { feature: TasteFeature; items: Array<{ item: TasteEvidence; weight: number }> }>();
+  const buckets = new Map<string, {
+    feature: TasteFeature;
+    items: Array<{ item: TasteEvidence; weight: number; feature: TasteFeature }>;
+  }>();
 
   for (const item of unique) {
     for (const feature of titleFeatures(item)) {
       const key = featureKey(feature);
       const bucket = buckets.get(key) ?? { feature, items: [] };
-      bucket.items.push({ item, weight: weights.get(item.mediaId) ?? 1 });
+      bucket.items.push({ item, weight: weights.get(item.mediaId) ?? 1, feature });
       buckets.set(key, bucket);
     }
   }
 
   const features = [...buckets.values()].map(({ feature, items }): FeatureEvidence => {
-    const ratedItems = items.filter((entry): entry is RatedEvidenceWeight => validRatings(entry.item.rating));
+    const ratedItems = items.filter((entry): entry is RatedFeatureEvidence => validRatings(entry.item.rating));
     const totalWeight = items.reduce((sum, entry) => sum + entry.weight, 0);
     const ratedWeight = ratedItems.reduce((sum, entry) => sum + entry.weight, 0);
     const strongPositive = ratedItems.filter(({ item }) => item.rating >= 8);
@@ -282,7 +401,7 @@ export function buildTasteProfile(
     const featureSpecificity = ratedWeight && effectiveRatedSupport > 0
       ? clamp(Math.log((effectiveRatedSupport + 1) / (ratedWeight + 1)) / Math.log(effectiveRatedSupport + 1), 0, 1)
       : 0;
-    const specificityWeight = 0.65 + 0.35 * featureSpecificity;
+    const specificityWeight = 1 - specificityDamping * (1 - featureSpecificity);
     const positiveBreadth = clamp(Math.log1p(weightedPositiveSupport) / Math.log1p(breadthSaturation), 0, 1);
     const negativeBreadth = clamp(Math.log1p(effectiveNegativeSupport) / Math.log1p(breadthSaturation), 0, 1);
     const positiveLift = adjustedPositiveRate === null ? 0
@@ -302,6 +421,7 @@ export function buildTasteProfile(
         groups.add(group);
         return true;
       }).slice(0, 5);
+    const sourceEvidence = items.flatMap(entry => entry.feature.provenance ?? []);
     return {
       ...feature,
       count: items.length,
@@ -309,6 +429,7 @@ export function buildTasteProfile(
       totalRatedSupport: ratedWeight,
       strongPositiveCount: strongPositive.length,
       positiveCount: positive.length,
+      independentPositiveTitleCount: new Set(positive.map(entry => groupKey(entry.item))).size,
       negativeCount: negative.length,
       neutralCount: neutral.length,
       explicitPositiveCount: explicitPositive.length,
@@ -321,6 +442,7 @@ export function buildTasteProfile(
       negativeRatingRate: negativeRatingRate === null ? null : Math.round(negativeRatingRate * 1000) / 1000,
       adjustedPositiveRate: adjustedPositiveRate === null ? null : Math.round(adjustedPositiveRate * 1000) / 1000,
       featureSpecificity: Math.round(featureSpecificity * 1000) / 1000,
+      sourceEvidence,
       average: average === null ? null : Math.round(average * 100) / 100,
       adjustedAverage: adjustedAverage === null ? null : Math.round(adjustedAverage * 100) / 100,
       relativeAffinity: relativeAffinity === null ? null : Math.round(relativeAffinity * 100) / 100,
@@ -342,6 +464,7 @@ export function buildTasteProfile(
   return {
     version: TASTE_PROFILE_VERSION,
     ratingAlpha,
+    specificityDamping,
     baseline: baseline === null ? null : Math.round(baseline * 100) / 100,
     ratedCount: rated.length,
     effectiveRatedSupport: Math.round(effectiveRatedSupport * 1000) / 1000,
@@ -415,7 +538,8 @@ export function scoreTasteCandidate(
   const uniqueMatches = [...new Set(matchingInterests)];
   const storyInterests = (key: string) => {
     const dimension = key.split(':', 1)[0];
-    return ['genre', 'subgenre', 'theme', 'combination', 'creator', 'era'].includes(dimension);
+    return ['genre', 'subgenre', 'theme', 'combination', 'creator', 'writer', 'studio', 'network', 'country',
+      'franchise', 'character', 'animeTheme', 'animeDemographic', 'era'].includes(dimension);
   };
   const visiblePositive = uniquePositive.filter(storyInterests);
   const visibleNegative = uniqueNegative.filter(storyInterests);
@@ -424,7 +548,18 @@ export function scoreTasteCandidate(
   } else if (preferenceMatches.some(item => preferences.some(pref => `${pref.dimension}:${pref.value}` === item && pref.state === 'interested'))) {
     reasons.push('Matches an interest you selected');
   }
-  if (visiblePositive.length) reasons.push(`For your interest in ${visiblePositive.slice(0, 2).map(item => item.split(':').slice(1).join(':')).join(' and ')}`);
+  if (visiblePositive.length) {
+    const [dimension, value] = visiblePositive[0].split(':', 2);
+    if (dimension === 'writer') reasons.push(`More stories by ${value}`);
+    else if (dimension === 'studio') reasons.push(`From a studio you enjoy: ${value}`);
+    else if (dimension === 'network') reasons.push(`From a network you enjoy: ${value}`);
+    else if (dimension === 'country') reasons.push(`From ${value} cinema`);
+    else if (dimension === 'franchise') reasons.push(`From a saga you return to: ${value}`);
+    else if (dimension === 'character') reasons.push(`Features a character you appreciate: ${value}`);
+    else if (dimension === 'animeTheme') reasons.push(`Matches your anime interest in ${value}`);
+    else if (dimension === 'animeDemographic') reasons.push(`Matches your anime interest in ${value}`);
+    else reasons.push(`For your interest in ${visiblePositive.slice(0, 2).map(item => item.split(':').slice(1).join(':')).join(' and ')}`);
+  }
   if (visibleNegative.length) reasons.push(`Conflicts with repeated low-rated evidence: ${visibleNegative[0].split(':').slice(1).join(':')}`);
 
   return {

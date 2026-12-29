@@ -15,6 +15,7 @@ import { rerankDiverseCandidates } from './recommendation-ranking';
 import { shortReason } from '@/lib/recommend/explain';
 import { eligibleRecommendations } from './recommendation-read-model';
 import { createRecommendationRefreshScheduler } from './recommendation-refresh-scheduler';
+import { mediaFeatureSources, providerFeatureAssignments } from './provider-features';
 
 const snapshotKind = 'discovery';
 const snapshotModelRevision = `discovery-v4:${TASTE_PROFILE_VERSION}:${EMBEDDING_REVISION}`;
@@ -126,6 +127,8 @@ async function loadMatches(profile: string) {
       WITH normalized_media AS (
         SELECT m.id, m.title, m.overview, m.release_year, m.kind, m.source_type, m.language,
           m.genres, m.themes, m.moods, m.directors, m.actors, e.embedding,
+          metadata.payload AS tmdb_payload, omdb_metadata.payload AS omdb_payload,
+          tvmaze_metadata.payload AS tvmaze_payload,
           CASE
             WHEN m.kind = 'series' THEN 'series:' || m.id::text
             WHEN m.kind = 'season' THEN 'series:' || coalesce(m.parent_id::text, m.id::text)
@@ -147,6 +150,10 @@ async function loadMatches(profile: string) {
         LEFT JOIN media parent ON parent.id = m.parent_id
         LEFT JOIN media_provider_metadata metadata
           ON metadata.media_id = m.id AND metadata.provider = 'tmdb'
+        LEFT JOIN media_provider_metadata omdb_metadata
+          ON omdb_metadata.media_id = m.id AND omdb_metadata.provider = 'omdb'
+        LEFT JOIN media_provider_metadata tvmaze_metadata
+          ON tvmaze_metadata.media_id = m.id AND tvmaze_metadata.provider = 'tvmaze'
         JOIN media_embeddings e ON e.media_id = m.id
           AND e.model_revision = ${EMBEDDING_REVISION}
           AND e.source_text = left(concat_ws(E'\\n', m.title, nullif(m.overview, '')), 4000)
@@ -243,7 +250,8 @@ async function loadMatches(profile: string) {
         coalesce(trakt.trakt_score, 0)::float AS trakt_score,
         positive.support, candidate.genres, candidate.themes, candidate.moods, candidate.overview,
         candidate.release_year, candidate.kind, candidate.source_type, candidate.language,
-        candidate.collection_id, candidate.parent_series_id, candidate.directors, candidate.actors
+        candidate.collection_id, candidate.parent_series_id, candidate.directors, candidate.actors,
+        candidate.tmdb_payload, candidate.omdb_payload, candidate.tvmaze_payload
       FROM positive_ranked positive
       JOIN candidates candidate ON candidate.id = positive.id
       LEFT JOIN negative_ranked negative ON negative.id = positive.id
@@ -275,6 +283,8 @@ async function loadMatches(profile: string) {
         NULL::real AS seed_rating, false AS seed_favorite, NULL::float AS semantic_score, 0::float AS trakt_score,
         0::int AS support, m.genres, m.themes, m.moods, m.overview, m.release_year, m.kind,
         m.source_type, m.language, m.directors, m.actors, metadata.payload->'collection'->>'id' AS collection_id,
+        metadata.payload AS tmdb_payload, omdb_metadata.payload AS omdb_payload,
+        tvmaze_metadata.payload AS tvmaze_payload,
         CASE
           WHEN m.kind = 'series' THEN m.id::text
           WHEN m.kind = 'season' THEN m.parent_id::text
@@ -287,6 +297,10 @@ async function loadMatches(profile: string) {
       FROM media m
       LEFT JOIN media_provider_metadata metadata
         ON metadata.media_id = m.id AND metadata.provider = 'tmdb'
+      LEFT JOIN media_provider_metadata omdb_metadata
+        ON omdb_metadata.media_id = m.id AND omdb_metadata.provider = 'omdb'
+      LEFT JOIN media_provider_metadata tvmaze_metadata
+        ON tvmaze_metadata.media_id = m.id AND tvmaze_metadata.provider = 'tvmaze'
       WHERE m.kind IN ('movie', 'series')
         AND btrim(m.title) <> '' AND upper(btrim(m.title)) <> 'NULL'
         AND (${sql.join(structuredConditions, sql` OR `)})
@@ -325,6 +339,8 @@ async function loadMatches(profile: string) {
       sourceType: row.source_type,
       overview: row.overview,
       releaseYear: row.release_year,
+      featureSources: mediaFeatureSources(row, row.tmdb_payload, row.omdb_payload),
+      featureAssignments: providerFeatureAssignments(row.id, row.tmdb_payload, row.omdb_payload, row.tvmaze_payload),
     };
     const tasteScore = scoreTasteCandidate(taste, candidate, preferences);
     if (tasteScore.excluded) return [];
@@ -413,6 +429,9 @@ type RecommendationRow = {
   language: string | null;
   collection_id: string | null;
   parent_series_id: string | null;
+  tmdb_payload: Record<string, unknown> | null;
+  omdb_payload: Record<string, unknown> | null;
+  tvmaze_payload: Record<string, unknown> | null;
 };
 
 function mediaKind(value: string): TasteCandidate['kind'] {
@@ -432,6 +451,22 @@ function buildStructuredConditions(
   const genres = [...new Set([...values('genre'), ...learnedGenres])].slice(0, 12);
   const themes = [...new Set([...values('theme'), ...learnedThemes])].slice(0, 24);
   const creators = [...new Set([...values('creator'), ...learnedCreators])].slice(0, 18);
+  const writers = [...new Set(values('writer'))].slice(0, 12);
+  const studios = [...new Set(values('studio'))].slice(0, 10);
+  const networks = [...new Set(values('network'))].slice(0, 10);
+  const countries = [...new Set(values('country'))].slice(0, 10);
+  const franchises = [...new Set(values('franchise'))].slice(0, 12);
+  const characters = [...new Set(values('character'))].slice(0, 12);
+  const featureList = (items: string[]) => sql.join(lower(items).map(value => sql`${value}`), sql`, `);
+  const providerArray = (field: string, wanted: string[], property = 'name') => {
+    if (!wanted.length) return;
+    predicates.push(sql`EXISTS (
+      SELECT 1 FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(metadata.payload->${field}) = 'array' THEN metadata.payload->${field} ELSE '[]'::jsonb END
+      ) AS provider_item
+      WHERE lower(coalesce(provider_item->>${property}, '')) IN (${featureList(wanted)})
+    )`);
+  };
   if (genres.length) predicates.push(sql`EXISTS (
     SELECT 1 FROM unnest(coalesce(m.genres, ARRAY[]::text[])) AS feature(value)
     WHERE lower(feature.value) IN (${sql.join(lower(genres).map(value => sql`${value}`), sql`, `)})
@@ -444,6 +479,41 @@ function buildStructuredConditions(
     SELECT 1 FROM unnest(coalesce(m.directors, ARRAY[]::text[]) || coalesce(m.actors, ARRAY[]::text[])) AS feature(value)
     WHERE lower(feature.value) IN (${sql.join(lower(creators).map(value => sql`${value}`), sql`, `)})
   )`);
+  if (writers.length) {
+    predicates.push(sql`EXISTS (
+      SELECT 1 FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(metadata.payload->'crewCredits') = 'array' THEN metadata.payload->'crewCredits' ELSE '[]'::jsonb END
+      ) AS writer_credit
+      WHERE lower(coalesce(writer_credit->>'name', '')) IN (${featureList(writers)})
+        AND lower(coalesce(writer_credit->>'job', '')) IN ('writer', 'screenplay', 'story', 'teleplay')
+    )`);
+    predicates.push(sql`EXISTS (
+      SELECT 1 FROM jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof(omdb_metadata.payload->'writers') = 'array' THEN omdb_metadata.payload->'writers' ELSE '[]'::jsonb END
+      ) AS writer(value) WHERE lower(writer.value) IN (${featureList(writers)})
+    )`);
+  }
+  providerArray('productionCompanies', studios);
+  if (networks.length) {
+    predicates.push(sql`EXISTS (
+      SELECT 1 FROM jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof(metadata.payload->'networks') = 'array' THEN metadata.payload->'networks' ELSE '[]'::jsonb END
+      ) AS network(value) WHERE lower(network.value) IN (${featureList(networks)})
+    )`);
+    predicates.push(sql`lower(coalesce(tvmaze_metadata.payload->>'network', '')) IN (${featureList(networks)}) OR
+      lower(coalesce(tvmaze_metadata.payload->>'webChannel', '')) IN (${featureList(networks)})`);
+  }
+  if (countries.length) {
+    predicates.push(sql`EXISTS (
+      SELECT 1 FROM jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof(metadata.payload->'productionCountries') = 'array' THEN metadata.payload->'productionCountries' ELSE '[]'::jsonb END
+      ) AS country(value) WHERE lower(country.value) IN (${featureList(countries)})
+    )`);
+    predicates.push(sql`EXISTS (SELECT 1 FROM unnest(string_to_array(coalesce(omdb_metadata.payload->>'country', ''), ',')) AS country(value)
+      WHERE lower(trim(country.value)) IN (${featureList(countries)}))`);
+  }
+  if (franchises.length) predicates.push(sql`lower(coalesce(metadata.payload->'collection'->>'name', '')) IN (${featureList(franchises)})`);
+  providerArray('castCredits', characters, 'character');
 
   const termsBySubgenre: Record<string, string[]> = {
     anime: ['anime', 'manga', 'japanese animation'],

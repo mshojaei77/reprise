@@ -39,6 +39,13 @@ export function shortReason(context: ShortReasonContext) {
       (people ?? []).some(person => person.toLocaleLowerCase('en-US') === value.toLocaleLowerCase('en-US'));
     return matches(context.candidateDirectors) ? `More from ${value}` : `More with ${value}`;
   }
+  if (value && dimension === 'writer') return `More stories by ${value}`;
+  if (value && dimension === 'studio') return `From a studio you enjoy: ${value}`;
+  if (value && dimension === 'network') return `From a network you enjoy: ${value}`;
+  if (value && dimension === 'country') return `From ${value} cinema`;
+  if (value && dimension === 'franchise') return `From a saga you return to: ${value}`;
+  if (value && dimension === 'character') return `Features a character you appreciate: ${value}`;
+  if (value && (dimension === 'animeTheme' || dimension === 'animeDemographic')) return `Matches your anime interest in ${value}`;
   if (value && ['genre', 'subgenre'].includes(dimension)) return `Matches your ${value} streak`;
   if (value && ['theme', 'combination'].includes(dimension)) return `Matches your ${value} stories`;
   return 'Picked from your taste profile';

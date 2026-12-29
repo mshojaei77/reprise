@@ -5,6 +5,7 @@ import { getDatabase } from '@/lib/db/connection';
 import { explicitPreferences, signals } from './personal';
 import { buildTasteProfile } from './taste-model';
 import { buildStoryInterests } from './story-themes';
+import { mediaFeatureSources, providerFeatureAssignments } from './provider-features';
 
 export const profileRevision = cache(async (profile: string) => {
   const result = await getDatabase()?.execute<{ revision: string }>(sql`
@@ -13,7 +14,7 @@ export const profileRevision = cache(async (profile: string) => {
       (SELECT md5(coalesce(string_agg(dimension || '/' || value || '/' || state, ',' ORDER BY dimension, value), ''))
         FROM taste_preferences WHERE profile_id = ${profile}),
       (SELECT count(*) || '/' || coalesce(sum(xmin::text::bigint), 0) FROM media),
-      (SELECT count(*) || '/' || coalesce(sum(xmin::text::bigint), 0) FROM media_provider_metadata WHERE provider IN ('tmdb','omdb','trakt')),
+      (SELECT count(*) || '/' || coalesce(sum(xmin::text::bigint), 0) FROM media_provider_metadata WHERE provider IN ('tmdb','omdb','trakt','tvmaze')),
       (SELECT count(*) || '/' || coalesce(sum(xmin::text::bigint), 0) FROM media_embeddings)
     ) AS revision
   `);
@@ -51,6 +52,8 @@ const loadTaste = revisionCache(async profile => {
       ...item, mediaId: item.id, rating: item.state.rating, favorite: item.state.favorite,
       liked: item.state.liked, wouldRecommend: item.state.wouldRecommend, notInterested: item.state.notInterested,
       collectionId: collectionId(item.providerPayload),
+      featureSources: mediaFeatureSources(item, item.providerPayload, item.omdbPayload),
+      featureAssignments: providerFeatureAssignments(item.id, item.providerPayload, item.omdbPayload, item.tvmazePayload),
     })));
   const storyInterests = buildStoryInterests(history.filter(item => !item.state.hidden).map(item => ({
     mediaId: item.id,

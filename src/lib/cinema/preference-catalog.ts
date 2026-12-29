@@ -73,5 +73,13 @@ function groupFor(dimension: TasteDimension) {
     case 'language': return 'Languages';
     case 'era': return 'Release eras';
     case 'creator': return 'People';
+    case 'writer': return 'Creative talent';
+    case 'studio': return 'Studios';
+    case 'network': return 'Networks';
+    case 'country': return 'Production countries';
+    case 'franchise': return 'Franchises';
+    case 'character': return 'Characters';
+    case 'animeTheme': return 'Anime themes';
+    case 'animeDemographic': return 'Anime demographics';
   }
 }

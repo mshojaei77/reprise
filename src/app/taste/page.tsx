@@ -16,7 +16,7 @@ export default async function Taste() {
   const profile = await activeProfile();
   return <main className="cinema-page">
     <header className="page-heading"><span className="eyebrow">Your cinematic identity</span>
-      <h1>Taste Profile</h1></header>
+      <h1>Cinema DNA</h1></header>
     {profile ? <Suspense fallback={<div className="cinema-skeleton hero-skeleton" role="status" aria-label="Loading core interests" />}>
       <TastePortrait profile={profile} />
     </Suspense> : <Link className="cinema-button primary" href="/profile">Sign in</Link>}
@@ -36,6 +36,14 @@ async function TastePortrait({ profile }: { profile: string }) {
   const titles = await titlesById(titleIds);
   const directors = displayPeople(people.directors);
   const actors = displayPeople(people.actors);
+  const evidenceInterests = taste.positiveInterests.filter(item =>
+    ['genre', 'subgenre', 'theme', 'combination', 'writer', 'studio', 'network', 'country', 'franchise', 'character',
+      'animeTheme', 'animeDemographic'].includes(item.dimension)).slice(0, 10);
+  const dimensionLabel: Record<string, string> = {
+    genre: 'genre', subgenre: 'story form', theme: 'story', combination: 'genre combination', writer: 'writer',
+    studio: 'studio', network: 'network', country: 'production country', franchise: 'franchise', character: 'character',
+    animeTheme: 'anime theme', animeDemographic: 'anime demographic',
+  };
   const groups = [
     { title: 'Stories you enjoy', categories: new Set(['story-theme', 'narrative-pattern']) },
     { title: 'Worlds you return to', categories: new Set(['setting-world']) },
@@ -77,6 +85,14 @@ async function TastePortrait({ profile }: { profile: string }) {
     })}
     <PeopleRail title={directors.label} role="director" people={directors.items} />
     <PeopleRail title={actors.label} role="actor" people={actors.items} />
+    <section>
+      <div className="section-head"><h2>Patterns across your highly rated titles</h2></div>
+      {evidenceInterests.length ? evidenceInterests.map(item => <details className="cinema-panel" key={`${item.dimension}:${item.value}`}>
+        <summary>{item.value} · {dimensionLabel[item.dimension] ?? 'interest'} · {item.independentPositiveTitleCount} independent highly rated {item.independentPositiveTitleCount === 1 ? 'title' : 'titles'}</summary>
+        {item.supportingTitles.length > 0 && <p>Examples: {item.supportingTitles.join(' · ')}</p>}
+        {item.conflictingTitles.length > 0 && <p>Mixed experiences: {item.conflictingTitles.join(' · ')}</p>}
+      </details>) : <p>Your positive feature patterns are still taking shape.</p>}
+    </section>
     <Shelf title="Movies and TV series behind your stories" items={[...titles.values()].slice(0, 12).map(title => ({
       title, state: byId.get(title.id)?.state, showFeedback: false,
     }))} />
@@ -85,7 +101,7 @@ async function TastePortrait({ profile }: { profile: string }) {
         .filter(item => ['genre', 'mediaType', 'language', 'era'].includes(item.dimension))
         .slice(0, 16).map(item => <span key={`${item.dimension}:${item.value}`}>{item.value}</span>)}</div>
     </details>
-    <details className="cinema-panel"><summary>How Reprise understands your taste</summary>
+    <details className="cinema-panel"><summary>How Watchify understands your taste</summary>
       <p>Ratings, likes and favorites inform the profile. Related episodes and franchise entries receive less weight together so they don’t crowd out unrelated work.</p>
       <p>Story interests combine normalized catalog keywords and plot language with personal ratings. Model: {taste.version}.</p>
       <ul>{storyInterests.map(interest => <li key={interest.canonicalThemeId}>

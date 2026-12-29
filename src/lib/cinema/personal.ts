@@ -210,6 +210,10 @@ export async function signals(profile?: string) {
     fanartBackdropUrl: sql<string | null>`(SELECT fan_meta.payload->>'backdropUrl' FROM media_provider_metadata fan_meta
       WHERE fan_meta.media_id = ${media.id} AND fan_meta.provider = 'fanart' LIMIT 1)`,
     providerPayload: mediaProviderMetadata.payload,
+    omdbPayload: sql<Record<string, unknown> | null>`(SELECT omdb_meta.payload FROM media_provider_metadata omdb_meta
+      WHERE omdb_meta.media_id = ${media.id} AND omdb_meta.provider = 'omdb' LIMIT 1)`,
+    tvmazePayload: sql<Record<string, unknown> | null>`(SELECT tv_meta.payload FROM media_provider_metadata tv_meta
+      WHERE tv_meta.media_id = ${media.id} AND tv_meta.provider = 'tvmaze' LIMIT 1)`,
     state: interactionState,
   }).from(interactionState).innerJoin(media, eq(interactionState.mediaId, media.id))
     .leftJoin(mediaProviderMetadata, and(
