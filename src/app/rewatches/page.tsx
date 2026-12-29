@@ -1,8 +1,8 @@
 import Link from 'next/link';
 import { Suspense } from 'react';
-import { Shelf } from '@/components/cinema/ui';
+import { Hero, Shelf, metadata } from '@/components/cinema/ui';
 import { activeProfile } from '@/lib/local-session';
-import { titlesById } from '@/lib/cinema/catalog';
+import { artwork, titlesById } from '@/lib/cinema/catalog';
 import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
 import { getRewatches } from '@/lib/cinema/rewatches';
 import { revisitCandidates } from '@/lib/cinema/revisit';
@@ -35,16 +35,30 @@ async function RevisitShelves({ profile }: { profile: string }) {
   const shown = new Set([...queueIds, ...rankedIds, ...rated.map(item => item.id)]);
   const confirmed = eligible.filter(item => item.state.watchCount > 0 && !shown.has(item.id)).slice(0, 8);
   const titles = await titlesById([...queue, ...rated, ...confirmed].map(item => item.id).concat(ranked.map(item => item.mediaId)));
+  const firstId = queue[0]?.id ?? ranked[0]?.mediaId ?? rated[0]?.id ?? confirmed[0]?.id;
+  const featured = firstId ? titles.get(firstId) : undefined;
+  const [featuredPoster, featuredBackdrop] = featured
+    ? await Promise.all([artwork(featured.id), artwork(featured.id, true)]) : [null, null];
   const cards = (ids: string[]) => ids.flatMap(id => {
     const title = titles.get(id);
     return title ? [{ title, state: states.get(id), context: 'rewatch' as const }] : [];
   });
   return <>
+    {featured && <Hero title={featured.title} label="Worth a second time" mediaId={featured.id} className="rewatch-hero"
+      image={featuredBackdrop ?? featured.backdropUrl} posterImage={featuredPoster ?? featured.posterUrl} featured>
+      <p>{metadata(featured)}</p>
+      {states.get(featured.id)?.rating != null && <p>Your rating · {states.get(featured.id)?.rating}/10</p>}
+      {states.get(featured.id)?.lastWatchedAt && <p className="cinema-meta">
+        Last confirmed viewing · {new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' })
+          .format(new Date(states.get(featured.id)!.lastWatchedAt!))}</p>}
+      <Link className="cinema-button primary" href={`/catalog/${featured.id}`} prefetch={false}>Revisit title</Link>
+    </Hero>}
     {queue.length > 0 && <Shelf title="Your revisit queue" items={cards(queue.map(item => item.id))} />}
     {ranked.length > 0 && <Shelf title="Ready for another viewing" items={cards(ranked.map(item => item.mediaId))} />}
     <Shelf title="From your highest ratings" caption="Revisit ideas based on ratings. Confirm a previous viewing if you remember watching it."
       items={cards(rated.map(item => item.id))} empty={shown.size ? undefined : 'Rate a title or add one to your revisit queue to get started.'} />
-    {confirmed.length > 0 && <Shelf title="Previously watched" items={cards(confirmed.map(item => item.id))} />}
+    {confirmed.length > 0 && <Shelf title="Earlier confirmed viewings" caption="Ordered from your recorded viewing history."
+      items={cards(confirmed.map(item => item.id))} />}
     <Link className="cinema-text-link" href="/diary">Open diary</Link>
   </>;
 }

@@ -7,14 +7,16 @@ import { CardActions, type CardContext } from './card-actions';
 import { SafeImage } from './safe-image';
 import { titleFeatureFeedbackOptions } from '@/lib/cinema/feature-feedback';
 
-export function Hero({ title, label, children, image, posterImage, logoImage, posterFallbackSources = [], backdropFallbackSources = [], logoFallbackSources = [], featured = false, id, mediaId, heading: Heading = 'h1' }: {
+export function Hero({ title, label, children, image, posterImage, logoImage, posterFallbackSources = [], backdropFallbackSources = [], logoFallbackSources = [], featured = false, id, mediaId, navigation, className = '', heading: Heading = 'h1' }: {
   title: string; label?: string; children?: ReactNode; image?: string | null; posterImage?: string | null;
   logoImage?: string | null; posterFallbackSources?: Array<string | null | undefined>;
   backdropFallbackSources?: Array<string | null | undefined>; logoFallbackSources?: Array<string | null | undefined>;
   featured?: boolean; id?: string; mediaId?: string | null;
+  navigation?: ReactNode;
+  className?: string;
   heading?: 'h1' | 'h2';
 }) {
-  return <section id={id} className={`cinema-hero${featured ? ' featured' : ''}${posterImage ? ' with-poster' : ''}`}>
+  return <section id={id} className={`cinema-hero${featured ? ' featured' : ''}${posterImage ? ' with-poster' : ''}${className ? ' ' + className : ''}`}>
     {image && <SafeImage alt="" src={image} mediaId={mediaId} assetType="backdrop" queuePriority={featured ? 0 : 5}
       fallbackSources={backdropFallbackSources}
       fallbackSrc="/images/backdrop-fallback.svg" fill preload={featured} unoptimized sizes="(max-width: 780px) 100vw, 80vw" />}
@@ -27,6 +29,7 @@ export function Hero({ title, label, children, image, posterImage, logoImage, po
         fallbackSources={posterFallbackSources}
         fill unoptimized sizes="(max-width: 780px) 32vw, 180px" priority={featured} />
     </span>}
+    {navigation}
     <div className="hero-copy">{label && <span className="eyebrow">✦ {label}</span>}
       <Heading className="hero-title">{title}</Heading>{children}
     </div>

@@ -37,7 +37,7 @@ export function HistoryImportControls({ provider, rows }: { provider: string; ro
         <input type="checkbox" name="externalId" value={row.externalId}
           aria-label={`Select ${row.title}`} />
         <span className="history-import-title">
-          {row.mediaId ? <Link className="cinema-text-link" href={`/catalog/${row.mediaId}`}>{row.title}</Link> : row.title}
+          {row.mediaId ? <Link className="cinema-text-link" href={`/catalog/${row.mediaId}`} prefetch={false}>{row.title}</Link> : row.title}
           <small>{row.externalId}{row.mediaId ? '' : ' · no catalog match'}</small>
         </span>
         <span className="history-import-rating">{row.rating}/10 <small>rated {row.ratedAt.slice(0, 10)}</small></span>

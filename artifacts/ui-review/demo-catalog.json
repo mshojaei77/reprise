@@ -1,0 +1,136 @@
+[
+  {
+    "id": "ui-arrival",
+    "kind": "movie",
+    "title": "Arrival",
+    "releaseDate": "2016-11-11",
+    "runtimeMinutes": 116,
+    "overview": "A linguist joins a military team trying to communicate with visitors who have arrived on Earth. As she learns their language, her sense of time begins to change."
+  },
+  {
+    "id": "ui-spirited-away",
+    "kind": "movie",
+    "title": "Spirited Away",
+    "releaseDate": "2001-07-20",
+    "runtimeMinutes": 125,
+    "overview": "A resourceful child enters a hidden world of spirits and takes a job in a bathhouse while searching for a way to free her transformed parents."
+  },
+  {
+    "id": "ui-moonlight",
+    "kind": "movie",
+    "title": "Moonlight",
+    "releaseDate": "2016-10-21",
+    "runtimeMinutes": 111,
+    "overview": "Across three chapters of one life, a young man in Miami navigates family, friendship, identity, and the people who make room for him."
+  },
+  {
+    "id": "ui-martian",
+    "kind": "movie",
+    "title": "The Martian",
+    "releaseDate": "2015-10-02",
+    "runtimeMinutes": 144,
+    "overview": "An astronaut stranded on Mars uses careful experiments, engineering, and stubborn humor to stay alive while a rescue plan takes shape on Earth."
+  },
+  {
+    "id": "ui-grand-budapest",
+    "kind": "movie",
+    "title": "The Grand Budapest Hotel",
+    "releaseDate": "2014-03-28",
+    "runtimeMinutes": 99,
+    "overview": "A devoted lobby boy and a precise concierge become caught in a dispute over an inheritance, a missing painting, and a changing European republic."
+  },
+  {
+    "id": "ui-whiplash",
+    "kind": "movie",
+    "title": "Whiplash",
+    "releaseDate": "2014-10-10",
+    "runtimeMinutes": 107,
+    "overview": "A young jazz drummer enters an elite conservatory and becomes entangled in a punishing teacher's pursuit of musical greatness."
+  },
+  {
+    "id": "ui-portrait",
+    "kind": "movie",
+    "title": "Portrait of a Lady on Fire",
+    "releaseDate": "2019-09-18",
+    "runtimeMinutes": 122,
+    "overview": "On an isolated island, a painter is asked to make a portrait of a reluctant bride. Their quiet collaboration changes the way both women see their futures."
+  },
+  {
+    "id": "ui-coda",
+    "kind": "movie",
+    "title": "CODA",
+    "releaseDate": "2021-08-13",
+    "runtimeMinutes": 111,
+    "overview": "The only hearing member of a close-knit fishing family discovers a gift for singing while balancing a new opportunity with her responsibilities at home."
+  },
+  {
+    "id": "ui-severance",
+    "kind": "series",
+    "title": "Severance",
+    "releaseDate": "2022-02-18",
+    "overview": "At a company that divides employees' work memories from their outside lives, a small office team begins to question who benefits from the arrangement."
+  },
+  {
+    "id": "ui-expanse",
+    "kind": "series",
+    "title": "The Expanse",
+    "releaseDate": "2015-12-14",
+    "overview": "Centuries from now, people spread across Earth, Mars, and the asteroid belt are pulled toward a mystery that threatens a fragile political balance."
+  },
+  {
+    "id": "ui-station-eleven",
+    "kind": "series",
+    "title": "Station Eleven",
+    "releaseDate": "2021-12-16",
+    "overview": "Years after a pandemic, a traveling theater troupe carries art between settlements while scattered lives reconnect across time."
+  },
+  {
+    "id": "ui-the-bear",
+    "kind": "series",
+    "title": "The Bear",
+    "releaseDate": "2022-06-23",
+    "overview": "A chef returns to Chicago to run his family's sandwich shop, where a new menu, old debts, and a strained crew collide during service."
+  },
+  {
+    "id": "ui-slow-horses",
+    "kind": "series",
+    "title": "Slow Horses",
+    "releaseDate": "2022-04-01",
+    "overview": "A group of sidelined intelligence officers work through bureaucratic dead ends and unexpected threats from a run-down London office."
+  },
+  {
+    "id": "ui-expanse-s1",
+    "kind": "season",
+    "parentId": "ui-expanse",
+    "ordinal": 1,
+    "title": "Season One",
+    "releaseDate": "2015-12-14"
+  },
+  {
+    "id": "ui-expanse-s1-e1",
+    "kind": "episode",
+    "parentId": "ui-expanse-s1",
+    "ordinal": 1,
+    "title": "Dulcinea",
+    "releaseDate": "2015-12-14",
+    "overview": "A missing ice-hauler and a damaged ship set separate investigations in motion across the solar system."
+  },
+  {
+    "id": "ui-expanse-s1-e2",
+    "kind": "episode",
+    "parentId": "ui-expanse-s1",
+    "ordinal": 2,
+    "title": "The Big Empty",
+    "releaseDate": "2015-12-15",
+    "overview": "The crew struggles to repair their ship while an investigator follows a trail through the Belt."
+  },
+  {
+    "id": "ui-expanse-s1-e3",
+    "kind": "episode",
+    "parentId": "ui-expanse-s1",
+    "ordinal": 3,
+    "title": "Remember the Cant",
+    "releaseDate": "2015-12-22",
+    "overview": "A rescue operation becomes a political flashpoint as evidence points to a larger conflict."
+  }
+]

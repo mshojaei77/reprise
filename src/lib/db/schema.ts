@@ -423,6 +423,38 @@ export const creatorFollows = pgTable('creator_follows', {
   index('creator_follows_profile_role').on(table.profileId, table.role, table.nameKey),
 ]);
 
+export const profileBlendInvites = pgTable('profile_blend_invites', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  inviterProfileId: uuid('inviter_profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  codeHash: text('code_hash').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  acceptedByProfileId: uuid('accepted_by_profile_id').references(() => profiles.id, { onDelete: 'cascade' }),
+  acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique('profile_blend_invites_code_hash').on(table.codeHash),
+  check('profile_blend_invites_code_hash_length', sql`length(${table.codeHash}) = 64`),
+  check('profile_blend_invites_two_party_acceptance', sql`
+    (${table.acceptedByProfileId} IS NULL) = (${table.acceptedAt} IS NULL)
+    AND ${table.acceptedByProfileId} IS DISTINCT FROM ${table.inviterProfileId}
+  `),
+  index('profile_blend_invites_inviter_expiry').on(table.inviterProfileId, table.expiresAt),
+]);
+
+export const profileBlends = pgTable('profile_blends', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  profileAId: uuid('profile_a_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  profileBId: uuid('profile_b_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+}, (table) => [
+  unique('profile_blends_pair').on(table.profileAId, table.profileBId),
+  check('profile_blends_distinct_profiles', sql`${table.profileAId} <> ${table.profileBId}`),
+  index('profile_blends_profile_a_active').on(table.profileAId, table.revokedAt),
+  index('profile_blends_profile_b_active').on(table.profileBId, table.revokedAt),
+]);
+
 
 export const artworkSelections = pgTable('artwork_selections', {
   profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),

@@ -193,42 +193,12 @@ function imageUrls(value, found = new Map(), provider = 'tmdb', personal = false
 }
 
 async function discoverFromDatabase(client, state, options) {
-  const relatedCandidates = await client.query(`
-    WITH top_seeds AS (
-      SELECT seed.id, seed.kind, source.payload,
-        CASE WHEN signal.favorite THEN 1.15 WHEN signal.liked THEN 1.05
-          WHEN signal.would_recommend THEN 1.0
-          ELSE 0.7 + greatest(0, coalesce(signal.rating, 7) - 7) * 0.1 END AS weight
-      FROM interaction_state signal
-      JOIN media seed ON seed.id = signal.media_id
-      JOIN media_provider_metadata source ON source.media_id = seed.id
-        AND source.provider = 'trakt' AND source.status = 'complete'
-      WHERE NOT signal.hidden AND NOT signal.not_interested
-        AND (signal.favorite OR signal.liked OR signal.would_recommend OR signal.rating >= 8)
-      ORDER BY signal.favorite DESC, signal.rating DESC, signal.liked DESC, seed.title
-      LIMIT 12
-    )
-    SELECT DISTINCT ON (identifier.media_id) identifier.media_id,
-      (seed.weight / related.ordinality::float) AS rank_score
-    FROM top_seeds seed
-    CROSS JOIN LATERAL jsonb_array_elements(CASE
-      WHEN jsonb_typeof(seed.payload->'related') = 'array' THEN seed.payload->'related'
-      ELSE '[]'::jsonb END) WITH ORDINALITY AS related(item, ordinality)
-    JOIN media_identifiers identifier ON identifier.provider = 'tmdb'
-      AND identifier.kind = seed.kind AND identifier.external_id = related.item->>'tmdbId'
-    WHERE NOT EXISTS (SELECT 1 FROM interaction_state seen WHERE seen.media_id = identifier.media_id
-      AND (seen.hidden OR seen.not_interested OR seen.watchlisted OR seen.watch_count > 0 OR seen.rating IS NOT NULL))
-    ORDER BY identifier.media_id, rank_score DESC
-  `);
-  const featuredIds = new Set(relatedCandidates.rows
-    .sort((a, b) => Number(b.rank_score) - Number(a.rank_score) || a.media_id.localeCompare(b.media_id))
-    .slice(0, 24).map(row => row.media_id));
   const forcedIds = new Set(options.priorityMediaIds);
+  const featuredIds = forcedIds;
   const rows = await client.query(`
-    SELECT metadata.media_id, metadata.provider, metadata.payload,
-      EXISTS (SELECT 1 FROM interaction_state state WHERE state.media_id = metadata.media_id) AS personal
-    FROM media_provider_metadata metadata WHERE metadata.provider IN ('tmdb', 'omdb', 'tvmaze', 'fanart')
-  `);
+    SELECT media_id, provider, payload FROM media_provider_metadata
+    WHERE media_id = ANY($1::uuid[]) AND provider IN ('tmdb','omdb','tvmaze','fanart')
+  `, [options.priorityMediaIds.slice(0,12)]);
   const found = new Map();
   for (const row of rows.rows) {
     const forced = forcedIds.has(row.media_id);
@@ -250,9 +220,9 @@ async function discoverFromDatabase(client, state, options) {
       FROM media_identifiers identifier
       JOIN media ON media.id = identifier.media_id
       LEFT JOIN media_provider_metadata omdb ON omdb.media_id = media.id AND omdb.provider = 'omdb'
-      WHERE identifier.provider = 'imdb' AND identifier.external_id ~ '^tt[0-9]{7,10}$'
+      WHERE media.id = ANY($1::uuid[]) AND identifier.provider = 'imdb' AND identifier.external_id ~ '^tt[0-9]{7,10}$'
       ORDER BY personal DESC, media.title, media.id
-    `);
+    `, [options.priorityMediaIds.slice(0,12)]);
     const grouped = new Map();
     for (const row of candidates.rows) {
       const candidate = grouped.get(row.imdb_id) ?? { imdbId: row.imdb_id, title: row.title, mediaIds: [], posterUrl: null, checked: false, personal: false };
@@ -1068,9 +1038,10 @@ async function processQueuedArtworkJobs(client, options, state, checkpoint) {
     SELECT * FROM artwork_jobs
     WHERE status IN ('pending', 'temporarily_failed', 'provider_unavailable', 'not_found', 'corrupted', 'authentication_required')
       AND next_attempt_at <= now()
-    ORDER BY priority, requested_at, asset_key
+    AND (repair_id IS NOT NULL OR (priority <= 6 AND requested_at > now() - interval '24 hours'))
+    ORDER BY priority, requested_at DESC, asset_key
     LIMIT $1
-  `, [Math.min(500, options.limit)]);
+  `, [Math.min(8, options.limit)]);
   let next = 0;
   let successes = 0;
   let failures = 0;
@@ -1114,7 +1085,18 @@ async function processQueuedArtworkJobs(client, options, state, checkpoint) {
           await checkpoint();
           continue;
         }
-        await download(job, options, state);
+        const endpoint = new URL('http://web:3000/api/assets');
+        endpoint.searchParams.set('url', job.source);
+        endpoint.searchParams.set('type', row.asset_type);
+        const response = await fetch(endpoint,{headers:{'x-watchify-maintenance':'repair'},signal:AbortSignal.timeout(6000)});
+        if (!response.ok) {
+          job.attempts++;
+          job.nextAttemptAt = Date.now()+60000;
+          throw Error('delivery_deferred');
+        }
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (!artworkContentType(bytes)) throw Error('invalid_image_content');
+        job.contentHash = createHash('sha256').update(bytes).digest('hex');
         const asset = state.assets[row.asset_key];
         await updateQueuedArtworkJob(client, row, 'available', job, { contentHash: asset?.contentHash ?? null });
         delete state.jobs[row.asset_key];
@@ -1155,7 +1137,7 @@ async function processRun(options) {
     const queued = client
       ? await processQueuedArtworkJobs(client, options, state, checkpoint)
       : { processed: 0, successes: 0, failures: 0, recoveredStaleDownloads: 0, processedKeys: new Set() };
-    if (client && queued.processed >= Math.min(500, options.limit)) {
+    if (client && queued.processed >= Math.min(8, options.limit)) {
       await checkpoint(true);
       console.log(JSON.stringify({ queued, enrichment: { deferred: 'artwork_backlog', watchmode }, cacheFiles: cacheUsageSnapshot.files,
         cacheBytes: cacheUsageSnapshot.bytes, omdbRequestsToday: state.omdb.requests, omdbDailyLimit }));
@@ -1170,11 +1152,16 @@ async function processRun(options) {
         }
       : { tvmaze: { success: 0, failure: 0, candidates: 0 }, fanart: { success: 0, failure: 0, candidates: 0, enabled: false },
         trakt: { success: 0, failure: 0, candidates: 0, enabled: false }, watchmode };
-    const discovered = client ? await discoverFromDatabase(client, state, options) : new Map();
-    if (options.sourceUrl && !client) {
+    const discovered = options.priorityMediaIds.length && client ? await discoverFromDatabase(client, state, options) : new Map();
+    if (options.sourceUrl) {
       const source = normalizeArtworkSource(options.sourceUrl);
       const key = artworkCacheKey(source);
       discovered.set(key, { key, source, kinds: new Set(['fixture']), priority: 0 });
+    }
+    if (client && !options.sourceUrl && !options.priorityMediaIds.length) {
+      state.jobs = {};
+      await checkpoint(true);
+      return { queuedProcessed: queued.processed };
     }
     const priorJobs = state.jobs;
     state.jobs = Object.fromEntries(Object.entries(priorJobs).filter(([, job]) =>
@@ -1252,7 +1239,7 @@ async function main() {
     let result;
     try { result = await processRun(options); }
     catch (error) { console.error(`artwork worker error: ${error.message}`); }
-    const batchSize = Math.min(500, options.limit);
+    const batchSize = Math.min(8, options.limit);
     const delay = result?.queuedProcessed >= batchSize ? 1000 : 60000;
     await new Promise(resolve => setTimeout(resolve, delay));
   }

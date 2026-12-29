@@ -15,10 +15,10 @@ export async function MixCovers({ profile, limit = 3, includeArchived = false }:
       const title = mix.coverTitle;
       const backdrop = title ? await artwork(title.id, true) ?? title.backdropUrl : null;
       const source = backdrop ?? (title ? await artwork(title.id) ?? title.posterUrl : null);
-      return <Link key={mix.id} href={`/library/collections/${mix.id}`}>
+      return <Link key={mix.id} href={`/library/collections/${mix.id}`} aria-label={`Open ${mix.name}`} title={mix.name}>
         {source && <SafeImage src={source} alt="" fill sizes="(max-width: 700px) 65vw, 26vw"
           assetType={backdrop ? 'backdrop' : 'poster'} mediaId={title?.id} />}
-        <strong>{mix.name}</strong><small>{mix.smartPrompt}</small></Link>;
+        <strong>{mix.name}</strong></Link>;
     }))}</div>
   </section>;
 }

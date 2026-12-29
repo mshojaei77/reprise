@@ -2,8 +2,8 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useRef, type FormEvent } from 'react';
-import { FiBookOpen, FiBookmark, FiCompass, FiFilm, FiHome, FiMenu, FiPlus, FiRepeat, FiSearch, FiSettings, FiStar, FiBarChart2 } from 'react-icons/fi';
+import { useEffect, useRef, useSyncExternalStore, type FormEvent } from 'react';
+import { FiArrowLeft, FiArrowRight, FiBookOpen, FiBookmark, FiChevronLeft, FiCompass, FiFilm, FiHome, FiMenu, FiPlus, FiRepeat, FiSearch, FiSettings, FiStar, FiBarChart2 } from 'react-icons/fi';
 
 const links = [
   ['/', 'Home', FiHome], ['/discover', 'Discover', FiCompass], ['/quick-add', 'Quick Add', FiPlus],
@@ -46,8 +46,45 @@ export function Navigation({ compact = false }: { compact?: boolean }) {
 }
 
 export function Brand() {
-  return <Link className="cinema-brand" href="/"><span><svg viewBox="0 0 40 40" aria-hidden="true"><path fill="currentColor" d="M1 7h8l6 17 5-12 5 12 6-17h8L28 35h-6l-2-6-2 6h-6Z"/></svg>Watchify</span>
+  return <Link className="cinema-brand" href="/"><span><svg viewBox="0 0 40 40" aria-hidden="true"><path fill="currentColor" d="M1 7h8l6 17 5-12 5 12 6-17h8L28 35h-6l-2-6-2 6h-6Z"/></svg><span>Watchify</span></span>
     <small>Cinema, tuned to you.</small></Link>;
+}
+
+function readSidebarPreference() {
+  return localStorage.getItem('watchify.sidebar.collapsed') === 'true';
+}
+
+function subscribeSidebarPreference(onChange: () => void) {
+  window.addEventListener('storage', onChange);
+  window.addEventListener('watchify-sidebar-preference', onChange);
+  return () => {
+    window.removeEventListener('storage', onChange);
+    window.removeEventListener('watchify-sidebar-preference', onChange);
+  };
+}
+
+export function SidebarCollapseButton() {
+  const collapsed = useSyncExternalStore(subscribeSidebarPreference, readSidebarPreference, () => false);
+  function toggle() {
+    const next = !collapsed;
+    localStorage.setItem('watchify.sidebar.collapsed', String(next));
+    document.documentElement.dataset.sidebarCollapsed = String(next);
+    window.dispatchEvent(new Event('watchify-sidebar-preference'));
+  }
+  return <button type="button" className="sidebar-collapse-button" onClick={toggle}
+    aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'} aria-pressed={collapsed}
+    title={collapsed ? 'Expand navigation' : 'Collapse navigation'}>
+    {collapsed ? <FiArrowRight aria-hidden="true" /> : <FiChevronLeft aria-hidden="true" />}
+  </button>;
+}
+
+function HistoryControls() {
+  const router = useRouter();
+  return <div className="cinema-history-controls" role="group" aria-label="Page navigation">
+    <button type="button" aria-label="Go back" title="Go back" onClick={() => router.back()}><FiArrowLeft aria-hidden="true" /></button>
+    <button type="button" aria-label="Go forward" title="Go forward" onClick={() => window.history.forward()}><FiArrowRight aria-hidden="true" /></button>
+    <Link href="/" aria-label="Go to Home" title="Home"><FiHome aria-hidden="true" /></Link>
+  </div>;
 }
 
 export function Topbar({ account }: { account?: string }) {
@@ -74,6 +111,7 @@ export function Topbar({ account }: { account?: string }) {
   }
   return <header className="cinema-topbar">
     <details className="mobile-menu"><summary aria-label="Navigation"><FiMenu /></summary><Navigation compact /></details>
+    <HistoryControls />
     <form onSubmit={submitSearch} role="search" className="global-search">
       <FiSearch aria-hidden="true" />
       <input ref={search} name="q" maxLength={200} aria-label="Search the catalog" placeholder="Search titles, people, genres…" />

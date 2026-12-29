@@ -1,5 +1,6 @@
 {
-  "name": "reprise",
+  "name": "watchify",
+  "description": "Watchify — Cinema, tuned to you. Discover your next favorite.",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -8,6 +9,8 @@
     "start": "next start",
     "lint": "eslint .",
     "test": "vitest run",
+    "perf:routes": "node benchmarks/http-route-sweep.mjs",
+    "perf:routes:local": "powershell -NoProfile -File benchmarks/run-http-route-sweep.ps1",
     "db:generate": "drizzle-kit generate",
     "db:check": "drizzle-kit check",
     "db:migrate": "drizzle-kit migrate"

@@ -1,0 +1,33 @@
+[project]
+name = "reprise-recommender"
+version = "0.1.0"
+description = "Stateless, explainable rewatch recommendations for Reprise"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "fastapi>=0.115,<1.0",
+  "uvicorn[standard]>=0.34,<1.0",
+]
+
+[dependency-groups]
+ml = [
+  "sentence-transformers>=5,<6",
+  "torch>=2.6,<3",
+  "implicit>=0.7.2,<1",
+  "scikit-learn>=1.6,<2",
+]
+dev = [
+  "httpx>=0.28,<1.0",
+  "pytest>=9.0.3,<10",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".."]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }

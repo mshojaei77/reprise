@@ -5,7 +5,6 @@ import { getDatabase } from '@/lib/db/connection';
 import { artworkSelections, media, mediaIdentifiers, mediaProviderMetadata } from '@/lib/db/schema';
 import { Tracking } from './tracking';
 import { SemanticNeighbors } from './semantic-neighbors';
-import { Poster } from './poster';
 import { ActionForm } from '@/components/cinema/forms';
 import { CardActions } from '@/components/cinema/card-actions';
 import { FiPlus } from 'react-icons/fi';
@@ -170,7 +169,7 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
         <Link href="/discover" className="cinema-text-link">Discover</Link>
         {title.parentId && <Link href={`/catalog/${title.parentId}`} prefetch={false} className="cinema-text-link">Parent title</Link>}
       </nav>
-      <Hero title={title.title} label={title.kind} mediaId={id} image={backdropSource} logoImage={logoSource}
+      <Hero title={title.title} label={title.kind} mediaId={id} image={backdropSource} posterImage={posterSource} logoImage={logoSource}
         logoFallbackSources={logoFallbacks}
         posterFallbackSources={posterFallbacks}
         backdropFallbackSources={backdropFallbacks} featured>
@@ -184,8 +183,6 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
         </div> : <Link className="cinema-button primary" href="/profile" prefetch={false}>Sign in to track this title</Link>}
       </Hero>
       <div className="cinema-split"><div className="cinema-stack">
-        <div className="cinema-row"><Poster mediaId={title.id} providerUrl={posterSource}
-          fallbackUrls={posterFallbacks} /></div>
         {profile && <Panel title="Your activity"><Tracking mediaId={title.id} /></Panel>}
         <div id="similar"><SemanticNeighbors mediaId={title.id} /></div>
       </div>

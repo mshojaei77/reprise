@@ -4,12 +4,12 @@ import { Suspense } from 'react';
 import { FiSliders } from 'react-icons/fi';
 import { PeopleRail } from '@/components/cinema/people-rail';
 import { activeProfile } from '@/lib/local-session';
-import { titlesById } from '@/lib/cinema/catalog';
+import { artwork, titlesById } from '@/lib/cinema/catalog';
 import { explicitPreferences, isPersonalAccount, signals, tastePreferencesReviewed } from '@/lib/cinema/personal';
 import { displayPeople, personalPeople } from '@/lib/cinema/people';
 import { combinePreferenceOptions, initialPreferenceReview } from '@/lib/cinema/preference-catalog';
 import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
-import { Panel, Shelf } from '@/components/cinema/ui';
+import { Hero, Panel, Shelf } from '@/components/cinema/ui';
 import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 import { TastePreferenceEditor } from '@/components/cinema/taste-preference-editor';
 import { textualTasteStatements } from '@/lib/cinema/textual-taste';
@@ -23,9 +23,8 @@ export default async function Taste({ searchParams }: { searchParams: Promise<Re
     <header className="page-heading"><span className="eyebrow">Your cinematic identity</span>
       <h1>Cinema DNA</h1></header>
     {profile ? <Suspense fallback={<div className="cinema-skeleton hero-skeleton" role="status" aria-label="Loading core interests" />}>
-      <TastePortrait profile={profile} />
+      <TastePortrait profile={profile} edit={edit} />
     </Suspense> : <Link className="cinema-button primary" href="/profile">Sign in</Link>}
-    {profile && edit && <TastePreferences profile={profile} />}
   </main>;
 }
 
@@ -46,7 +45,7 @@ async function TastePreferences({ profile }: { profile: string }) {
   </Panel></section>;
 }
 
-async function TastePortrait({ profile }: { profile: string }) {
+async function TastePortrait({ profile, edit }: { profile: string; edit: boolean }) {
   const [{ history, preferences, summary, storyInterests, taste }, personal, reviewed, people] = await Promise.all([
     tasteSnapshot(profile), isPersonalAccount(profile), tastePreferencesReviewed(profile), personalPeople(profile),
   ]);
@@ -57,6 +56,10 @@ async function TastePortrait({ profile }: { profile: string }) {
   const supportingIds = storyInterests.slice(0, 6).flatMap(item => item.supportingTitleIds);
   const titleIds = [...new Set([...representativeIds, ...supportingIds])];
   const titles = await titlesById(titleIds);
+  const heroInterest = storyInterests.find(item => titles.has(item.representativeMediaId));
+  const heroTitle = heroInterest ? titles.get(heroInterest.representativeMediaId) : undefined;
+  const heroImage = heroTitle ? await artwork(heroTitle.id, true) ?? heroTitle.backdropUrl ?? heroTitle.posterUrl
+    : heroInterest?.representativeArtwork ?? null;
   const directors = displayPeople(people.directors);
   const actors = displayPeople(people.actors);
   const evidenceInterests = taste.positiveInterests.filter(item =>
@@ -73,10 +76,11 @@ async function TastePortrait({ profile }: { profile: string }) {
     { title: 'Worlds you return to', categories: new Set(['setting-world']) },
     { title: 'Characters you connect to', categories: new Set(['character-archetype']) },
   ];
-  return <>
-    <section className="taste-identity"><div><h2>{summary}</h2>
-      <p>{suggested ? 'Review your suggested interests to make this profile yours.' : 'Your choices and ratings both shape what you see.'}</p></div>
-      <Link className="cinema-button primary" href="/taste?edit=1"><FiSliders /> Refine your taste</Link></section>
+  return <div className="taste-page-layout"><div className="taste-main-column">
+    <Hero title={summary} label="Your cinematic profile" image={heroImage} mediaId={heroTitle?.id} heading="h2" featured>
+      <p>{suggested ? 'Review the suggested interests and make this profile yours.' : 'The stories, worlds, and characters that speak to you.'}</p>
+      <Link className="cinema-button primary" href="/taste?edit=1"><FiSliders /> Shape your taste</Link>
+    </Hero>
     <section>
       <div className="section-head"><h2>{suggested ? 'Suggested for you to review' : 'Selected by you'}</h2></div>
       {selected.length ? <div className="taste-interest-chips">{selected.map(item =>
@@ -142,5 +146,27 @@ async function TastePortrait({ profile }: { profile: string }) {
       </li>)}</ul>
       <Link className="cinema-text-link" href="/statistics">Explore your rating statistics</Link>
     </details>
-  </>;
+  </div>
+  <aside className="taste-page-inspector">
+    {edit ? <><TastePreferences profile={profile} />
+      <Link className="cinema-text-link" href="/taste">Done editing</Link></> : <>
+      <Panel title="Shape your taste">
+        <p>Refine recommendations without rewriting your ratings or viewing history.</p>
+        {selected.length ? <ul className="taste-refine-list">{selected.slice(0, 6).map(item =>
+          <li key={`${item.dimension}:${item.value}`}><strong>{item.value}</strong>
+            <Link href="/taste?edit=1" aria-label={`Edit ${item.value} preference`}>Adjust</Link></li>)}</ul>
+          : <p>No explicit preferences have been saved.</p>}
+        <Link className="cinema-button primary" href="/taste?edit=1"><FiSliders /> Edit interests</Link>
+      </Panel>
+      <Panel title="Signals and provenance">
+        <ul className="taste-signal-list">
+          <li><strong>Ratings</strong><span>Core evidence for what resonates.</span></li>
+          <li><strong>Rewatches</strong><span>Repeated viewing can strengthen lasting interests.</span></li>
+          <li><strong>Explicit preferences</strong><span>Your choices can shape discovery directly.</span></li>
+        </ul>
+        <p className="cinema-meta">Taste model {taste.version}</p>
+      </Panel>
+    </>}
+  </aside>
+  </div>;
 }

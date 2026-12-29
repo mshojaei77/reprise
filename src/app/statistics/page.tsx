@@ -1,9 +1,9 @@
 import Link from 'next/link';
-import { Bars, Empty, Metrics, Panel } from '@/components/cinema/ui';
+import { Bars, Empty, Hero, Metrics, Panel } from '@/components/cinema/ui';
 import { activeProfile } from '@/lib/local-session';
 import { tally } from '@/lib/cinema/personal';
 import { revisionCache, tasteSnapshot } from '@/lib/cinema/profile-snapshot';
-import { param, type Params } from '@/lib/cinema/catalog';
+import { artwork, param, titlesById, type Params } from '@/lib/cinema/catalog';
 import { ratingDistribution, ratingTimeline, type RatingTimelineRange } from '@/lib/cinema/rating-analysis';
 import { discoveryMetrics } from '@/lib/cinema/discovery-analytics';
 import { getDatabase } from '@/lib/db/connection';
@@ -35,11 +35,18 @@ export default async function Statistics({ searchParams }: { searchParams: Promi
   const [data, discovery] = profile ? await Promise.all([
     summaries(profile, `statistics-v5:${range}:${replayPeriod}:${replayYear}:${replaySlot}`, range, window), discoveryMetrics(profile),
   ]) : [null, null];
+  const featuredTitle = data?.heroId ? (await titlesById([data.heroId])).get(data.heroId) : undefined;
+  const replayBackdrop = data?.heroId
+    ? await artwork(data.heroId, true) ?? featuredTitle?.backdropUrl ?? null : null;
   return <main className="cinema-page">
-    <header className="page-heading"><h1>Statistics</h1><p>Your ratings and viewing activity.</p></header>
     {!data ? <Empty><Link className="cinema-text-link" href="/profile">Sign in to see your statistics</Link></Empty> : <>
-      <Panel title="At a glance"><Metrics items={data.metrics} /></Panel>
-      <Panel title={`Watchify Replay · ${data.replay.label}`}>
+      <Hero title="Your year in cinema" label="Statistics" image={replayBackdrop} className="statistics-hero" featured>
+        <p>A personal view of what you rated, watched, and returned to.</p>
+        <div className="cinema-row"><span>{data.metrics[0]?.[1]} rated titles</span><span>{data.metrics[3]?.[1]} confirmed viewings</span>
+          <Link className="cinema-button primary" href="#watchify-replay">Explore Watchify Replay</Link></div>
+      </Hero>
+      <Panel title="Your cinema overview"><Metrics items={data.metrics} /></Panel>
+      <div id="watchify-replay"><Panel title={`Watchify Replay · ${data.replay.label}`}>
         <form action="/statistics" method="get" className="replay-controls">
           <label>Replay period<select name="period" defaultValue={replayPeriod}>
             <option value="month">Monthly</option><option value="quarter">Quarterly</option><option value="year">Annual</option>
@@ -70,7 +77,7 @@ export default async function Statistics({ searchParams }: { searchParams: Promi
             </li>)}</ul> : <p className="cinema-meta">There isn’t enough repeated genre evidence in both periods to show a reliable change yet.</p>}
           </section>
         </> : <p>No ratings or dated, confirmed viewing events are recorded for {data.replay.label}.</p>}
-      </Panel>
+      </Panel></div>
       {discovery && <Panel title="Discovery outcomes · 90 days">
         <p>These measures use visible recommendation impressions and later saved ratings. Opening a title is curiosity, not a success signal.</p>
         <Metrics items={[
@@ -123,6 +130,7 @@ const summaries = revisionCache(async (profile, range: RatingTimelineRange,
   const eventTotal = watched.reduce((n, item) => n + item.state.watchCount, 0);
   const rewatches = watched.reduce((n, item) => n + item.state.rewatchCount, 0);
   const high = rated.filter(item => (item.state.rating ?? 0) >= 8);
+  const hero = high[0];
   const replayViewings: ReplayViewing[] = viewingEvents.filter(event =>
     event.kind === 'watch_completed' || event.kind === 'rewatch_completed')
     .map(event => ({ kind: event.kind as ReplayViewing['kind'], occurredAt: event.occurredAt }));
@@ -133,6 +141,7 @@ const summaries = revisionCache(async (profile, range: RatingTimelineRange,
   const metrics: [string, string | number][] = [['Rated titles', rated.length], ['Average rating', averageRating],
     ['Rated 8–10', high.length], ['Confirmed viewings', eventTotal], ['Rewatches', rewatches]];
   return {
+    heroId: hero?.id ?? null,
     metrics, distribution: ratingDistribution(rated.map(item => ({
       rating: item.state.rating, ratedAt: item.state.ratedAt, genres: item.genres ?? [],
     }))),

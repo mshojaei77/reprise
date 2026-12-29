@@ -3,9 +3,10 @@ import { Suspense } from 'react';
 import { FiSearch, FiSliders } from 'react-icons/fi';
 import { Filter } from '@/components/cinema/filters';
 import { MediaCard, Pagination, Shelf, hrefWith } from '@/components/cinema/ui';
+import { SafeImage } from '@/components/cinema/safe-image';
 import { PeopleRail } from '@/components/cinema/people-rail';
 import { activeProfile } from '@/lib/local-session';
-import { browseTitles, catalogFacets, hiddenGems, pageNumber, param, titlesById, type Params, type Title } from '@/lib/cinema/catalog';
+import { artwork, browseTitles, catalogFacets, hiddenGems, pageNumber, param, titlesById, type Params, type Title } from '@/lib/cinema/catalog';
 import { embedQuery, personalMatches } from '@/lib/cinema/discovery';
 import { displayPeople, personalPeople } from '@/lib/cinema/people';
 import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
@@ -14,12 +15,14 @@ import { scoreTasteCandidate } from '@/lib/cinema/taste-model';
 import { traktRelatedPicks } from '@/lib/cinema/trakt-discovery';
 import { MixCovers } from '@/components/cinema/mix-covers';
 import { ActionForm } from '@/components/cinema/forms';
-import { refreshWeeklyDiscoveries, setCreatorFollow } from '@/lib/cinema/actions';
+import { refreshWeeklyDiscoveries, revokeProfileBlend, setCreatorFollow } from '@/lib/cinema/actions';
 import { followedCreators } from '@/lib/cinema/creators';
 import { AskWatchify } from '@/components/cinema/ask-watchify';
 import { matchesRadioSeed, radioSeedTypes, validRadioSeedType } from '@/lib/cinema/radio-seeds';
 import { weeklyDiscoveries } from '@/lib/cinema/weekly-discoveries';
 import { filterSessionCandidates } from '@/lib/cinema/session-intent';
+import { movieNightForProfile } from '@/lib/cinema/movie-night';
+import { MovieNightControls } from '@/components/cinema/movie-night-controls';
 
 export default async function Discover({ searchParams }: { searchParams: Promise<Params> }) {
   const [params, profile] = await Promise.all([searchParams, activeProfile()]);
@@ -27,21 +30,27 @@ export default async function Discover({ searchParams }: { searchParams: Promise
   const view = param(params, 'view');
   const filtered = Boolean(query || ['kind', 'genre', 'year', 'runtime', 'story', 'theme', 'mood', 'language', 'director', 'actor', 'writer', 'studio', 'collection', 'sort', 'page', 'browse']
     .some(key => param(params, key)));
+  const heroMatch = profile && !query ? (await personalMatches(profile, 1))[0] : null;
+  const heroTitle = heroMatch ? (await titlesById([heroMatch.id])).get(heroMatch.id) : null;
+  const heroImage = heroTitle ? await artwork(heroTitle.id, true) ?? heroTitle.backdropUrl ?? null : null;
   return <main className="cinema-page">
-    <header className="page-heading"><span className="eyebrow">Beyond the obvious</span><h1>Discover</h1>
-      <p>Follow an idea, a filmmaker, or a story you can’t stop thinking about.</p></header>
-    <form action="/discover" className="cinema-form discover-search" role="search">
-      <div className="cinema-row">
-        <label className="search-field"><span className="sr-only">Search movies and series</span>
-          <input name="q" maxLength={200} defaultValue={query} placeholder="Try “a mystery on a remote island”" /></label>
-        <Filter label="Search mode" name="mode" value={param(params, 'mode') || (query ? '' : 'semantic')}
-          any="Keywords" options={[['semantic', 'Story search']]} />
-        <button className="cinema-button primary"><FiSearch /> Search</button>
-      </div>
-      <details><summary className="cinema-button"><FiSliders /> Filters</summary>
-        <Suspense fallback={<p>Loading filters…</p>}><DiscoverFilters params={params} /></Suspense>
-      </details>
-    </form>
+    <section className="discover-hero">
+      {heroImage && <SafeImage alt="" src={heroImage} mediaId={heroTitle?.id} assetType="backdrop" fill unoptimized sizes="100vw" />}
+      <header className="page-heading discover-heading"><span className="eyebrow">Beyond the obvious</span><h1>Discover New Cinema</h1>
+        <p>Explore movies, shows, and anime by mood, theme, style, or anything you’re curious about.</p></header>
+      <form action="/discover" className="cinema-form discover-search" role="search">
+        <div className="cinema-row">
+          <label className="search-field"><span className="sr-only">Search movies and series</span>
+            <input name="q" maxLength={200} defaultValue={query} placeholder="Try “a mystery on a remote island”" /></label>
+          <Filter label="Search mode" name="mode" value={param(params, 'mode') || (query ? '' : 'semantic')}
+            any="Keywords" options={[['semantic', 'Story search']]} />
+          <button className="cinema-button primary"><FiSearch /> Search</button>
+        </div>
+        <details><summary className="cinema-button"><FiSliders /> Sort &amp; filter</summary>
+          <Suspense fallback={<p>Loading filters…</p>}><DiscoverFilters params={params} /></Suspense>
+        </details>
+      </form>
+    </section>
     <details className="cinema-panel ask-watchify-panel">
       <summary>Ask Watchify</summary>
       <AskWatchify />
@@ -55,11 +64,12 @@ export default async function Discover({ searchParams }: { searchParams: Promise
       {filtered && <Link className="cinema-text-link" href="/discover" prefetch={false}>Clear filters</Link>}
     </nav>
     <nav className="cinema-row" aria-label="Personal discovery">
-      {!view ? <>
+      {!view && !filtered ? <>
         <Link className="cinema-text-link" href="/discover?view=mixes">Cinema Mixes</Link>
         <Link className="cinema-text-link" href="/discover?view=weekly">Weekly Discoveries</Link>
         <Link className="cinema-text-link" href="/discover?view=premieres">Premiere Radar</Link>
         <Link className="cinema-text-link" href="/discover?view=creators">Creators</Link>
+        <Link className="cinema-text-link" href="/discover?view=blend">Cinema Blend</Link>
       </> : <Link className="cinema-text-link" href="/discover">All discovery</Link>}
     </nav>
     {filtered && <nav className="active-filter-chips" aria-label="Active filters">
@@ -78,6 +88,7 @@ export default async function Discover({ searchParams }: { searchParams: Promise
       {filtered ? <Results params={params} query={query} profile={profile} /> : <Explore profile={profile} view={view}
         seed={param(params, 'seed', 120)} seedType={param(params, 'seedType', 20)}
         exploration={param(params, 'explore') === 'more' ? 'more' : 'familiar'}
+        params={params}
         archived={param(params, 'archived') === '1'} />}
     </Suspense>
   </main>;
@@ -115,36 +126,58 @@ async function Results({ params, query, profile }: { params: Params; query: stri
   </section>;
 }
 
-async function Explore({ profile, view, seed, seedType, exploration, archived }: {
-  profile?: string; view: string; seed: string; seedType: string; exploration: 'familiar' | 'more'; archived: boolean;
+async function Explore({ profile, view, seed, seedType, exploration, params, archived }: {
+  profile?: string; view: string; seed: string; seedType: string; exploration: 'familiar' | 'more';
+  params: Params; archived: boolean;
 }) {
   if (view === 'mixes') return <MixCovers profile={profile ?? ''} limit={12} includeArchived={archived} />;
   if (view === 'weekly') return <RecommendationView profile={profile} title="Weekly Discoveries" weekly exploration={exploration} />;
   if (view === 'premieres') return <PremiereRadar profile={profile} />;
   if (view === 'creators') return <CreatorDiscovery profile={profile} />;
   if (view === 'radio') return <CinemaRadio profile={profile} seed={seed} seedType={seedType} />;
-  const [matches, gems, snapshot, people, trakt] = await Promise.all([
-    personalMatches(profile), hiddenGems(profile), profile ? tasteSnapshot(profile) : null,
+  if (view === 'blend') return <MovieNight profile={profile} params={params} exploration={exploration} />;
+  const [matches, gems, snapshot, people, trakt, weekly] = await Promise.all([
+    personalMatches(profile, 60), hiddenGems(profile), profile ? tasteSnapshot(profile) : null,
     profile ? personalPeople(profile) : null,
     traktRelatedPicks(profile),
+    profile ? weeklyDiscoveries(profile) : Promise.resolve([]),
   ]);
-  const used = new Set(matches.slice(0, 10).map(item => item.id));
-  const titles = await titlesById(matches.slice(10).map(item => item.id));
-  const picks = matches.slice(10).flatMap(item => {
+  const storyInterests = snapshot?.storyInterests.slice(0, 9) ?? [];
+  const titles = await titlesById([...matches.map(item => item.id), ...storyInterests.map(item => item.representativeMediaId)]);
+  const picks = matches.flatMap(item => {
     const title = titles.get(item.id);
     return title ? [{ title, description: item.short_reason, reason: item.explanation,
       recommendationSource: item.retrieval_sources.join(',') }] : [];
   });
+  const weeklyItems = weekly.slice(0, 6).map(item => ({ title: item.title, description: item.description,
+    reason: item.reason, recommendationSource: item.retrieval_sources.join(',') }));
+  const weeklyIds = new Set(weekly.map(item => item.id));
   const familiar = new Set(snapshot?.history.filter(item => (item.state.rating ?? 0) >= 8)
     .map(item => item.language).filter(Boolean));
-  const novelty = [...picks].sort((a, b) => Number(Boolean(b.title.language && !familiar.has(b.title.language))) -
-    Number(Boolean(a.title.language && !familiar.has(a.title.language)))).slice(0, 6);
-  novelty.forEach(item => used.add(item.title.id));
+  const novelty = picks.filter(item => !weeklyIds.has(item.title.id)).sort((a, b) =>
+    Number(Boolean(b.title.language && !familiar.has(b.title.language))) -
+    Number(Boolean(a.title.language && !familiar.has(a.title.language))) || a.title.id.localeCompare(b.title.id)).slice(0, 6);
+  const used = new Set([...weeklyIds, ...novelty.map(item => item.title.id)]);
   const more = picks.filter(item => !used.has(item.title.id)).slice(0, 6);
   more.forEach(item => used.add(item.title.id));
   const directors = displayPeople(people?.directors ?? []);
   const actors = displayPeople(people?.actors ?? []);
+  const themeTiles = await Promise.all(storyInterests.map(async interest => {
+    const title = titles.get(interest.representativeMediaId);
+    if (!title) return null;
+    const image = await artwork(title.id, true) ?? title.backdropUrl ?? await artwork(title.id) ?? title.posterUrl ?? null;
+    return image ? { interest, title, image } : null;
+  }));
   return <>
+    {themeTiles.some(Boolean) && <section className="discover-theme-section">
+      <div className="section-head"><h2>Explore by Theme &amp; World</h2></div>
+      <div className="discover-theme-grid">{themeTiles.filter((item): item is NonNullable<typeof item> => Boolean(item)).map(({ interest, title, image }) =>
+        <Link key={interest.canonicalThemeId} href={`/discover?story=${encodeURIComponent(interest.canonicalThemeId)}`} className="discover-theme-tile">
+          <SafeImage alt="" src={image} mediaId={title.id} assetType={title.backdropUrl ? 'backdrop' : 'poster'} fill unoptimized sizes="(max-width:760px) 48vw, 15vw" loading="lazy" />
+          <strong>{interest.displayLabel}</strong>
+        </Link>)}</div>
+    </section>}
+    {weeklyItems.length > 0 && <Shelf title="Weekly Discoveries" items={weeklyItems} />}
     <Shelf title="New perspectives" items={novelty} />
     <Shelf title="More to explore" items={more} />
     {trakt.length > 0 && <section>
@@ -195,6 +228,45 @@ async function RecommendationView({ profile, title, weekly = false, exploration 
     </>}
     {items.length ? <Shelf title={weekly ? 'Picked for this week' : 'Picked for you'} items={items.slice(0, 12)} /> :
       <p>There are no current recommendations. Add a few ratings to shape this list.</p>}
+  </section>;
+}
+
+async function MovieNight({ profile, params, exploration }: {
+  profile?: string; params: Params; exploration: 'familiar' | 'more';
+}) {
+  if (!profile) return <p>Sign in to set up a private, two-profile Cinema Blend.</p>;
+  const blend = await movieNightForProfile(profile);
+  if (!blend) return <section className="cinema-panel movie-night-panel">
+    <div className="section-head"><h2>Cinema Blend</h2><p>Make a fair Movie Night shortlist from two consenting local profiles.</p></div>
+    <p>Both profiles must consent. Recommendations are shared only after a second signed-in profile accepts a one-time invitation.</p>
+    <MovieNightControls />
+  </section>;
+  const rawMinutes = Number(param(params, 'blendMinutes'));
+  const minutes = Number.isInteger(rawMinutes) && rawMinutes >= 30 && rawMinutes <= 600 ? rawMinutes : null;
+  const candidates = filterSessionCandidates(blend.items, {
+    kind: param(params, 'blendKind'), mood: param(params, 'blendMood', 80), minutes, exploration,
+  });
+  return <section className="cinema-stack">
+    <div className="section-head"><h2>Movie Night</h2>
+      <p>Blended with {blend.partnerName}; picks appear only when both current production recommendation lists contain the title.</p>
+    </div>
+    <form className="cinema-filters movie-night-filters" action="/discover" method="get">
+      <input type="hidden" name="view" value="blend" />
+      <label>Format<select name="blendKind" defaultValue={param(params, 'blendKind')}>
+        <option value="">Any</option><option value="movie">Movies</option><option value="series">TV series</option><option value="anime">Anime</option>
+      </select></label>
+      <label>Shared mood or story<input name="blendMood" maxLength={80} defaultValue={param(params, 'blendMood')} /></label>
+      <label>Minutes available<input name="blendMinutes" type="number" min="30" max="600" step="15" defaultValue={minutes ?? ''} /></label>
+      <label>Exploration<select name="explore" defaultValue={exploration}>
+        <option value="familiar">Stay closer to both</option><option value="more">Try a new lane</option>
+      </select></label>
+      <button className="cinema-button primary" type="submit">Tune Movie Night</button>
+    </form>
+    <ActionForm action={revokeProfileBlend} label="Revoke shared access" confirm="Revoke this Cinema Blend for both profiles?">
+      <input type="hidden" name="revoke" value="1" />
+    </ActionForm>
+    {candidates.length ? <Shelf title="A fair blend for both of you" items={candidates.slice(0, 12)} />
+      : <p>No current recommendations match both profiles and these session filters. Relax a filter or add more taste evidence.</p>}
   </section>;
 }
 

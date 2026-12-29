@@ -5,18 +5,21 @@ import { FiGrid, FiList, FiSliders } from 'react-icons/fi';
 import { Empty, MediaCard, Pagination, Panel, hrefWith } from './ui';
 import { catalogFacets, pageNumber, param, type Params } from '@/lib/cinema/catalog';
 import { changeCollection } from '@/lib/cinema/actions';
-import { library, libraryTabs, type LibraryTab } from '@/lib/cinema/personal';
+import { collectionList, library, libraryTabs, type LibraryTab } from '@/lib/cinema/personal';
 import { activeProfile } from '@/lib/local-session';
 import { scoreTasteCandidate } from '@/lib/cinema/taste-model';
 import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
 import { SmartWatchlistsPanel } from '@/components/cinema/smart-watchlists';
+import { LibrarySelectionProvider, SelectableMedia } from './library-selection';
 
 export async function Library({ params, queue = false }: { params: Params; queue?: boolean }) {
   const profile = await activeProfile();
   const path = queue ? '/watchlist' : '/library';
   const requested = param(params, 'tab');
   const tab = queue ? 'watchlist' : Object.hasOwn(libraryTabs, requested) ? requested as LibraryTab : 'all';
-  const [results, facets] = await Promise.all([library(profile, tab, params), catalogFacets()]);
+  const [results, facets, collections] = await Promise.all([
+    library(profile, tab, params), catalogFacets(), profile ? collectionList(profile) : Promise.resolve([]),
+  ]);
   const { rows, counts } = results;
   const smartOrder = queue && param(params, 'sort') === 'smart' && profile ? await tasteSnapshot(profile) : null;
   const visibleRows = smartOrder ? [...rows].sort((a, b) => {
@@ -48,16 +51,23 @@ export async function Library({ params, queue = false }: { params: Params; queue
             <button className="cinema-button primary">Apply</button>
           </div>
           <details><summary className="cinema-button"><FiSliders /> Filters</summary><div className="cinema-filters">
-            <Filter label="Type" name="kind" value={param(params, 'kind')} options={[[ 'movie', 'Movies' ], [ 'series', 'TV series' ]]} />
+            <Filter label="Type" name="kind" value={param(params, 'kind')} options={[
+              [ 'movie', 'Movies' ], [ 'series', 'TV series' ], [ 'anime', 'Anime' ],
+            ]} />
             {facets.genres.length > 0 && <Filter label="Genre" name="genre" value={param(params, 'genre')} options={facets.genres} />}
             <label>Year added<input type="number" min={1900} max={9999} name="added" defaultValue={param(params, 'added')} /></label>
             <label>Minimum rating<input type="number" min={1} max={10} name="rating" defaultValue={param(params, 'rating')} /></label>
             <Link className="cinema-text-link" href={hrefWith(path, {}, { tab })}>Reset filters</Link>
           </div></details>
         </form>
-        {visibleRows.length ? <div className={param(params, 'view') === 'list' ? 'cinema-list' : 'cinema-grid'}>
-          {visibleRows.slice(0, 24).map(({ title, state }) => <MediaCard key={title.id} title={title} state={state}
-            context={queue ? 'watchlist' : 'library'} />)}</div> : <Empty><p>{queue ? 'Save a title to keep it here.' : 'No titles match these filters.'}</p>
+        {visibleRows.length ? <LibrarySelectionProvider mediaIds={visibleRows.slice(0, 24).map(row => row.title.id)}
+          collections={collections.filter(collection => collection.collectionType === 'manual').map(({ id, name }) => ({ id, name }))}>
+          <div className={param(params, 'view') === 'list' ? 'cinema-list' : 'cinema-grid'}>
+            {visibleRows.slice(0, 24).map(({ title, state }) => <SelectableMedia key={title.id} mediaId={title.id} title={title.title}>
+              <MediaCard title={title} state={state} context={queue ? 'watchlist' : 'library'} />
+            </SelectableMedia>)}
+          </div>
+        </LibrarySelectionProvider> : <Empty><p>{queue ? 'Save a title to keep it here.' : 'No titles match these filters.'}</p>
           <Link className="cinema-text-link" href="/discover">Discover titles</Link></Empty>}
         <Pagination path={path} params={params} page={pageNumber(params)} more={rows.length > 24} />
       </>}
@@ -65,7 +75,7 @@ export async function Library({ params, queue = false }: { params: Params; queue
     {profile && !queue && <aside className="cinema-stack">
       <Panel title="Create a collection">
         <p>Save a group of titles. Your collections stay linked below the navigation.</p>
-        <details><summary>New collection</summary><ActionForm action={changeCollection} label="Create collection">
+        <details id="new-collection" open={param(params, 'create') === '1'}><summary>New collection</summary><ActionForm action={changeCollection} label="Create collection">
           <input type="hidden" name="operation" value="create" /><label>Name<input name="name" required maxLength={100} /></label>
         </ActionForm></details>
       </Panel>

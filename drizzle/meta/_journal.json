@@ -176,6 +176,13 @@
       "when": 1798578340043,
       "tag": "0024_add_taste_preference_horizon",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798578775455,
+      "tag": "0025_add_profile_blend_consent",
+      "breakpoints": true
     }
   ]
 }

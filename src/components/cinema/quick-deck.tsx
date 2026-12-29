@@ -3,7 +3,7 @@
 import { SafeImage } from '@/components/cinema/safe-image';
 import Link from 'next/link';
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { FiBookmark, FiCheck, FiRotateCcw, FiSkipForward, FiX } from 'react-icons/fi';
+import { FiArrowLeft, FiArrowRight, FiBookmark, FiCheck, FiRotateCcw, FiSkipForward, FiX } from 'react-icons/fi';
 import { reviewHistoryCard, undoHistoryCard } from '@/lib/cinema/actions';
 import { IconButton, sendFeedback, undoFeedback } from './card-actions';
 
@@ -12,7 +12,7 @@ export type DeckTitle = { id: string; title: string; year: number | null; type: 
 type Choice = 'left' | 'right' | 'watched' | 'skip';
 type Review = { choice: Choice; undo?: () => Promise<{ error?: boolean }> };
 
-export function QuickDeck({ cards, history, next }: { cards: DeckTitle[]; history: boolean; next: string }) {
+export function QuickDeck({ cards, history, buildTaste = false, next }: { cards: DeckTitle[]; history: boolean; buildTaste?: boolean; next: string }) {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
@@ -107,9 +107,12 @@ export function QuickDeck({ cards, history, next }: { cards: DeckTitle[]; histor
   const last = reviews.at(-1);
   const lastCard = cards[reviews.length - 1];
   return <section className="quick-deck" aria-label="Quick Add cards">
+    {buildTaste && <p className="quick-mode-description">Try a less familiar title, then rate it or use the title actions to steer your taste.</p>}
     {card ? <>
+      <div className="quick-stage">
+      <div className="quick-swipe-hint left" aria-hidden="true"><FiArrowLeft /><strong>{history ? 'Review later' : 'Not interested'}</strong></div>
       <div className="quick-poster-stack">
-        {upcoming?.image && <SafeImage alt="" src={upcoming.image} mediaId={upcoming.id} assetType="poster" queuePriority={2}
+        {upcoming && <SafeImage alt="" src={upcoming.image ?? upcoming.fallbackImages?.find(Boolean) ?? '/images/poster-fallback.svg'} mediaId={upcoming.id} assetType="poster" queuePriority={2}
           fallbackSources={upcoming.fallbackImages}
           fill unoptimized loading="eager" sizes="320px" className="quick-next" />}
         <div className={`quick-poster${offset ? ' dragging' : ''}`} style={{ transform: `translateX(${offset}px) rotate(${offset / 18}deg)` }}
@@ -118,11 +121,13 @@ export function QuickDeck({ cards, history, next }: { cards: DeckTitle[]; histor
             start.current = { x: event.clientX, y: event.clientY };
             event.currentTarget.setPointerCapture(event.pointerId);
           }} onPointerMove={move} onPointerUp={release} onPointerCancel={() => { start.current = null; setOffset(0); }}>
-          {card.image && <SafeImage key={card.id} alt="" draggable={false} src={card.image} mediaId={card.id}
-            assetType="poster" queuePriority={0} fallbackSources={card.fallbackImages}
-            fill unoptimized loading="eager" sizes="320px" />}
+          <SafeImage key={card.id} alt="" draggable={false} src={card.image ?? card.fallbackImages?.find(Boolean) ?? '/images/poster-fallback.svg'} mediaId={card.id}
+            assetType="poster" queuePriority={0} fallbackSources={card.fallbackImages} fallbackSrc="/images/poster-fallback.svg"
+            fill unoptimized loading="eager" sizes="320px" />
           {Math.abs(offset) > 24 && <span className="quick-intent">{offset > 0 ? right : history ? 'Review later' : left}</span>}
         </div>
+      </div>
+      <div className="quick-swipe-hint right" aria-hidden="true"><FiArrowRight /><strong>{history ? 'Confirm watched' : 'Add to watchlist'}</strong></div>
       </div>
       <div className="quick-title" aria-live="polite">
         <h2><Link href={`/catalog/${card.id}`} prefetch={false}>{card.title}</Link></h2>
@@ -132,13 +137,20 @@ export function QuickDeck({ cards, history, next }: { cards: DeckTitle[]; histor
       {reviews.length > 0 && <p>{reviews.length} reviewed · {reviews.filter(item => item.choice === 'watched' || history && item.choice === 'right').length} confirmed · {reviews.filter(item => !history && item.choice === 'right').length} saved · {reviews.filter(item => item.choice === 'left').length} {history ? 'excluded' : 'dismissed'}</p>}
       <div className="cinema-row"><Link className="cinema-button primary" href={next}>Continue exploring</Link>
         <Link className="cinema-button" href="/">Home</Link></div></div>}
-    <div className="quick-actions">
+    {card && <div className="quick-primary-actions">
+      <button type="button" className="quick-primary-action secondary" disabled={!card || pending} onClick={() => choose('left')}>
+        <FiX aria-hidden="true" />{history ? 'Exclude from review' : 'Not interested'}</button>
+      {!history && <button type="button" className="quick-primary-action secondary" disabled={!card || pending} onClick={() => choose('watched')}>
+        <FiCheck aria-hidden="true" />Already watched</button>}
+      <button type="button" className="quick-primary-action primary" disabled={!card || pending} onClick={() => choose('right')}>
+        {history ? <FiCheck aria-hidden="true" /> : <FiBookmark aria-hidden="true" />}{history ? 'Confirm watched' : 'Add to watchlist'}</button>
+    </div>}
+    {card && <div className="quick-secondary-actions">
+      <IconButton label="Skip" disabled={!card || pending} onClick={() => choose('skip')}><FiSkipForward /></IconButton>
       <IconButton label="Undo" disabled={!reviews.length || pending} onClick={undo}><FiRotateCcw /></IconButton>
-      <IconButton label={left} disabled={!card || pending} onClick={() => choose('left')}><FiX /></IconButton>
-      {!history && <IconButton label="Already watched" disabled={!card || pending} onClick={() => choose('watched')}><FiCheck /></IconButton>}
-      <IconButton label={right} disabled={!card || pending} onClick={() => choose('right')}>{history ? <FiCheck /> : <FiBookmark />}</IconButton>
-      <IconButton label={history ? 'Review later' : 'Skip'} disabled={!card || pending} onClick={() => choose('skip')}><FiSkipForward /></IconButton>
-    </div>
+      {card && !history && <Link className="quick-secondary-link" href={`/quick-add?title=${card.id}`}>Rate</Link>}
+      {card && <Link className="quick-secondary-link" href={`/catalog/${card.id}`} prefetch={false}>View details</Link>}
+    </div>}
     {card && <p className="cinema-meta quick-key-hints" aria-label="Keyboard shortcuts">
       {history ? '← Review later · → Confirm watched · W Confirm · S Skip · Z Undo'
         : '← Not interested · → Save · W Watched · S Skip · Z Undo'}

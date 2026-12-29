@@ -19,7 +19,8 @@ export default async function QuickAdd({ searchParams }: { searchParams: Promise
   if (!profile) redirect('/profile');
   const params = await searchParams;
   const query = param(params, 'q');
-  const mode = param(params, 'mode') || (query ? 'search' : 'for-you');
+  const requestedMode = param(params, 'mode');
+  const mode = ['history', 'build-taste', 'search'].includes(requestedMode) ? requestedMode : query ? 'search' : 'discover';
   const id = param(params, 'title');
   const title = UUID.test(id) ? (await titlesById([id])).get(id) : undefined;
   const db = getDatabase();
@@ -29,7 +30,7 @@ export default async function QuickAdd({ searchParams }: { searchParams: Promise
   return <main className="cinema-page">
     <header className="page-heading quick-heading"><h1>Quick Add</h1></header>
     <nav className="cinema-tabs quick-tabs" aria-label="Quick Add modes">
-      {([['for-you', 'For you'], ['history', 'Review history'], ['search', 'Search']] as const).map(([key, label]) =>
+      {([['discover', 'Discover'], ['build-taste', 'Build my taste'], ['history', 'Review history']] as const).map(([key, label]) =>
         <Link key={key} href={`/quick-add?mode=${key}`} aria-current={!title && key === mode ? 'page' : undefined}>{label}</Link>)}
     </nav>
     {title ? <div className="narrow-panel"><Panel title={title.title}><p>{metadata(title)}</p>
@@ -45,27 +46,30 @@ export default async function QuickAdd({ searchParams }: { searchParams: Promise
         href={`/quick-add?title=${item.id}`} showFeedback={false} />)}</div> : query && <Empty><p>No titles found.</p></Empty>}
       <Pagination path="/quick-add" params={params} page={pageNumber(params)} more={rows.length > 24} />
     </> : <Suspense fallback={<div className="cinema-skeleton quick-poster-stack" role="status" aria-label="Loading cards" />}>
-      <Deck profile={profile} history={mode === 'history'} params={params} />
+      <Deck profile={profile} history={mode === 'history'} buildTaste={mode === 'build-taste'} params={params} />
     </Suspense>}
   </main>;
 }
 
-async function Deck({ profile, history, params }: { profile: string; history: boolean; params: Params }) {
+async function Deck({ profile, history, buildTaste, params }: { profile: string; history: boolean; buildTaste: boolean; params: Params }) {
   const entries = history
     ? (await historyImport(profile, params, true))?.rows.flatMap(row =>
       row.mediaId ? [{ id: row.mediaId, rating: row.rating, externalId: row.externalId }] : []) ?? []
-    : (await personalMatches(profile)).slice(0, 16).map(row => ({ id: row.id }));
+    : (await personalMatches(profile, buildTaste ? 120 : 24))
+      .sort((a, b) => buildTaste ? a.redundancy - b.redundancy || b.rerank_score - a.rerank_score : 0)
+      .slice(0, 16).map(row => ({ id: row.id }));
   const titles = await titlesById(entries.map(item => item.id));
   const unique = [...new Map(entries.map(item => [item.id, item])).values()];
   const cards = (await Promise.all(unique.map(async (entry): Promise<DeckTitle | null> => {
     const title = titles.get(entry.id);
     if (!title) return null;
-    return { ...entry, title: title.title, year: title.releaseYear, type: title.kind === 'movie' ? 'Movie' : 'TV Series',
+    return { ...entry, title: title.title, year: title.releaseYear,
+      type: title.sourceType?.toLocaleLowerCase('en-US').includes('anime') ? 'Anime' : title.kind === 'movie' ? 'Movie' : 'TV Series',
       image: await artwork(title.id) ?? title.posterUrl ?? null, fallbackImages: artworkFallbackSources('poster', [
         { provider: 'omdb', source: title.omdbPosterUrl },
         { provider: 'fanart', source: title.fanartPosterUrl },
       ]) };
   }))).filter(item => item !== null);
-  return <QuickDeck key={`${history}:${pageNumber(params)}:${cards[0]?.id}`} cards={cards}
-    history={history} next={history ? '/settings?section=history-import' : '/discover'} />;
+  return <QuickDeck key={`${history}:${buildTaste}:${pageNumber(params)}:${cards[0]?.id}`} cards={cards}
+    history={history} buildTaste={buildTaste} next={history ? '/settings?section=history-import' : '/discover'} />;
 }

@@ -2,7 +2,7 @@ import './globals.css'
 import './cinema.css'
 import { eq } from 'drizzle-orm';
 import { CollectionNavigation } from '@/components/cinema/collection-navigation';
-import { Brand, Navigation, Topbar } from '@/components/cinema/topbar';
+import { Brand, Navigation, SidebarCollapseButton, Topbar } from '@/components/cinema/topbar';
 import { getDatabase } from '@/lib/db/connection';
 import { profiles } from '@/lib/db/schema';
 import { activeProfile } from '@/lib/local-session';
@@ -32,7 +32,7 @@ export default async function RootLayout({
   return (
     <html lang="en">
       <body data-density={compact ? 'compact' : undefined}><a className="cinema-skip" href="#content">Skip to content</a>
-        <div className="cinema-shell"><aside className="cinema-sidebar"><Brand /><Navigation /><CollectionNavigation collections={collections} />
+        <div className="cinema-shell"><aside className="cinema-sidebar"><Brand /><SidebarCollapseButton /><Navigation /><CollectionNavigation collections={collections} />
           <PanelResizeHandle selector=".cinema-shell" property="--sidebar-width" storageKey="watchify.sidebar.width"
             label="Resize navigation panel" initialWidth={220} minWidth={160} maxWidth={360} className="sidebar-resize-handle" />
         </aside>

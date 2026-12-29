@@ -1,14 +1,15 @@
 'use server';
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
 import { appendInteractions, appendInteractionsInTransaction } from '@/lib/db/interactions';
 import {
   artworkSelections, collections, collectionItems, creatorFollows, generatedCollectionExclusions,
   interactionEvents, media, personalHistoryConfirmationBatchItems,
-  mediaIdentifiers, mediaProviderMetadata, personalHistoryConfirmationBatches, personalHistoryImportDecisions, recommendationExposures,
+  mediaIdentifiers, mediaProviderMetadata, personalHistoryConfirmationBatches, personalHistoryImportDecisions,
+  profileBlendInvites, profileBlends, recommendationExposures,
   personalHistoryImports, personalRatingImports, profiles,
   tastePreferences,
 } from '@/lib/db/schema';
@@ -27,7 +28,7 @@ import {
   historyConfirmations, historyDecisionChanges, historyUndoItems, type HistoryImportDecision,
 } from './history-import-state';
 
-export type Feedback = { message: string; error?: boolean; undoEventId?: string; batchId?: string };
+export type Feedback = { message: string; error?: boolean; undoEventId?: string; batchId?: string; shareCode?: string };
 type EventInput = Parameters<typeof appendInteractions>[2][number];
 type TastePreferenceInput = typeof tastePreferences.$inferInsert;
 const preferenceDimensions = new Set(['genre', 'subgenre', 'theme', 'combination', 'mediaType', 'language', 'era', 'creator']);
@@ -593,6 +594,84 @@ export async function refreshWeeklyDiscoveries(previousState: Feedback, form: Fo
   }
 }
 
+const profileBlendInviteHash = (code: string) => createHash('sha256').update(code).digest('hex');
+
+export async function createProfileBlendInvite(_: Feedback, _form: FormData): Promise<Feedback> {
+  void _;
+  void _form;
+  const profile = await activeProfile();
+  const db = getDatabase();
+  if (!profile || !db) return { message: 'Sign in to invite someone to a Cinema Blend.', error: true };
+  const [active] = await db.select({ id: profileBlends.id }).from(profileBlends).where(and(
+    or(eq(profileBlends.profileAId, profile), eq(profileBlends.profileBId, profile)),
+    isNull(profileBlends.revokedAt),
+  )).limit(1);
+  if (active) return { message: 'Revoke your current blend before inviting someone else.', error: true };
+  const shareCode = randomBytes(24).toString('base64url');
+  try {
+    await db.insert(profileBlendInvites).values({
+      inviterProfileId: profile, codeHash: profileBlendInviteHash(shareCode),
+      expiresAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
+    });
+    return { message: 'Share this one-time code with the other local profile. Taste sharing begins only after they accept.', shareCode };
+  } catch {
+    return { message: 'Could not create an invitation. Try again.', error: true };
+  }
+}
+
+export async function acceptProfileBlendInvite(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const code = field(form, 'code').trim();
+  if (!profile || !db) return { message: 'Sign in to accept a Cinema Blend invitation.', error: true };
+  if (!/^[A-Za-z0-9_-]{32}$/.test(code)) return { message: 'Enter the 32-character invitation code.', error: true };
+  try {
+    await db.transaction(async tx => {
+      const [invite] = await tx.select().from(profileBlendInvites)
+        .where(eq(profileBlendInvites.codeHash, profileBlendInviteHash(code))).for('update');
+      if (!invite || invite.revokedAt || invite.acceptedAt || invite.expiresAt.getTime() <= Date.now()) {
+        throw new Error('This invitation is invalid, expired, or already used.');
+      }
+      if (invite.inviterProfileId === profile) throw new Error('Sign in to a different local profile to accept this invitation.');
+      const participants = [invite.inviterProfileId, profile].sort();
+      const lockedProfiles = await tx.select({ id: profiles.id }).from(profiles)
+        .where(inArray(profiles.id, participants)).orderBy(asc(profiles.id)).for('update');
+      if (lockedProfiles.length !== 2) throw new Error('One of these local profiles is no longer available.');
+      const [existing] = await tx.select({ id: profileBlends.id }).from(profileBlends).where(and(
+        or(inArray(profileBlends.profileAId, participants), inArray(profileBlends.profileBId, participants)),
+        isNull(profileBlends.revokedAt),
+      )).limit(1);
+      if (existing) throw new Error('One profile already belongs to an active blend.');
+      await tx.update(profileBlendInvites).set({ acceptedByProfileId: profile, acceptedAt: new Date() })
+        .where(eq(profileBlendInvites.id, invite.id));
+      await tx.insert(profileBlends).values({ profileAId: participants[0], profileBId: participants[1] }).onConflictDoUpdate({
+        target: [profileBlends.profileAId, profileBlends.profileBId],
+        set: { createdAt: new Date(), revokedAt: null },
+      });
+    });
+    revalidatePath('/discover');
+    return { message: 'Cinema Blend is active. Both profiles can now explore shared recommendations and either can revoke access.' };
+  } catch (error) {
+    return { message: error instanceof Error ? error.message : 'Could not accept this invitation.', error: true };
+  }
+}
+
+export async function revokeProfileBlend(_: Feedback, _form: FormData): Promise<Feedback> {
+  void _;
+  void _form;
+  const profile = await activeProfile();
+  const db = getDatabase();
+  if (!profile || !db) return { message: 'Sign in to manage your Cinema Blend.', error: true };
+  const revokedAt = new Date();
+  const result = await db.update(profileBlends).set({ revokedAt }).where(and(
+    or(eq(profileBlends.profileAId, profile), eq(profileBlends.profileBId, profile)),
+    isNull(profileBlends.revokedAt),
+  )).returning({ id: profileBlends.id });
+  revalidatePath('/discover');
+  return result.length ? { message: 'Cinema Blend access has been revoked for both profiles.' }
+    : { message: 'There is no active Cinema Blend to revoke.', error: true };
+}
+
 export async function editDiary(_: Feedback, form: FormData): Promise<Feedback> {
   const profile = await activeProfile();
   const db = getDatabase();
@@ -688,6 +767,50 @@ export async function changeCollection(_: Feedback, form: FormData): Promise<Fee
     return { message: operation === 'delete' ? 'Collection deleted.' : 'Collection saved.' };
   } catch {
     return { message: 'Could not update that collection.', error: true };
+  }
+}
+
+export async function batchCollectionMembership(input: {
+  collectionId: string; mediaIds: string[]; operation: 'add' | 'remove';
+}): Promise<{ message: string; error?: boolean; changedIds?: string[] }> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  if (!profile || !db) return { message: 'Sign in to update collections.', error: true };
+  const ids = [...new Set(input.mediaIds)].filter(id => UUID.test(id));
+  if (!UUID.test(input.collectionId) || !['add', 'remove'].includes(input.operation) || !ids.length || ids.length > 100) {
+    return { message: 'Choose a valid collection action and up to 100 titles.', error: true };
+  }
+  try {
+    const changedIds = await db.transaction(async tx => {
+      const [collection] = await tx.select({ id: collections.id, collectionType: collections.collectionType })
+        .from(collections).where(and(eq(collections.id, input.collectionId), eq(collections.profileId, profile))).for('update');
+      if (!collection || collection.collectionType !== 'manual') throw new Error('Choose one of your saved collections.');
+      const existing = await tx.select({ mediaId: collectionItems.mediaId }).from(collectionItems).where(and(
+        eq(collectionItems.collectionId, collection.id), inArray(collectionItems.mediaId, ids),
+      ));
+      const existingIds = new Set(existing.map(item => item.mediaId));
+      if (input.operation === 'remove') {
+        const removed = ids.filter(id => existingIds.has(id));
+        if (removed.length) await tx.delete(collectionItems).where(and(
+          eq(collectionItems.collectionId, collection.id), inArray(collectionItems.mediaId, removed),
+        ));
+        return removed;
+      }
+      const validRows = await tx.select({ id: media.id }).from(media).where(inArray(media.id, ids));
+      const added = validRows.map(item => item.id).filter(id => !existingIds.has(id));
+      if (!added.length) return [];
+      const [last] = await tx.select({ position: sql<number>`coalesce(max(${collectionItems.position}), 0)` })
+        .from(collectionItems).where(eq(collectionItems.collectionId, collection.id));
+      await tx.insert(collectionItems).values(added.map((mediaId, index) => ({
+        collectionId: collection.id, mediaId, position: last.position + index + 1,
+      }))).onConflictDoNothing();
+      return added;
+    });
+    revalidatePath('/', 'layout');
+    return { message: input.operation === 'add' ? `${changedIds.length} title${changedIds.length === 1 ? '' : 's'} added to collection.`
+      : `${changedIds.length} title${changedIds.length === 1 ? '' : 's'} removed from collection.`, changedIds };
+  } catch (error) {
+    return { message: error instanceof Error ? error.message : 'Could not update that collection.', error: true };
   }
 }
 
