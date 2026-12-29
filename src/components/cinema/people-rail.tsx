@@ -19,7 +19,7 @@ export function PeopleRail({ title, role, people, compact = false }: {
           data-person-id={person.id ?? undefined} title={`Discover titles with ${person.name}`}>
           <span className="person-portrait" aria-hidden="true">
             {person.portraitUrl
-              ? <SafeImage alt="" src={person.portraitUrl} assetType="portrait" queuePriority={5} fallbackSrc="/images/person-fallback.svg"
+              ? <SafeImage alt="" src={person.portraitUrl} assetType="portrait" queuePriority={1} fallbackSrc="/images/person-fallback.svg"
                 fill unoptimized sizes="48px" loading="lazy" />
               : <span>{initials}</span>}
           </span>
