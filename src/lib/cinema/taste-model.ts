@@ -1,8 +1,8 @@
 import { classifyStoryFeatures } from './story-themes';
 
-export const TASTE_PROFILE_VERSION = 'multi-interest-taste-v4-evaluated';
+export const TASTE_PROFILE_VERSION = 'multi-interest-taste-v5-evaluated';
 export const POSITIVE_RATING_ALPHA = 0.1;
-export const DEFAULT_SPECIFICITY_DAMPING = 0.35;
+export const DEFAULT_SPECIFICITY_DAMPING = 0.5;
 export const FEATURE_SCHEMA_VERSION = 'cinema-features-v2';
 
 export type TasteDimension =
@@ -151,7 +151,7 @@ export type TasteCandidateScore = {
 };
 
 const priorStrength = 1;
-const breadthSaturation = 20;
+const breadthSaturation = 12;
 const placeholderFeatures = new Set(['', 'n/a', 'na', 'unknown', 'not available', 'undefined', 'null']);
 const validRatings = (rating: number | null): rating is number =>
   rating !== null && Number.isFinite(rating) && rating >= 1 && rating <= 10;
@@ -408,9 +408,9 @@ export function buildTasteProfile(
       : clamp((adjustedPositiveRate - baselinePositiveRate) / Math.max(0.2, 1 - baselinePositiveRate), 0, 1);
     const negativeLift = negativeRatingRate === null ? 0
       : clamp((negativeRatingRate - (1 - baselinePositiveRate)) / Math.max(0.2, baselinePositiveRate), 0, 1);
-    const positiveStrength = clamp((0.65 * positiveBreadth + 0.2 * Math.max(0, affinitySignal) + 0.15 * positiveLift) *
+    const positiveStrength = clamp((0.45 * positiveBreadth + 0.3 * Math.max(0, affinitySignal) + 0.25 * positiveLift) *
       confidence * specificityWeight, 0, 1);
-    const negativeStrength = clamp((0.65 * negativeBreadth + 0.2 * Math.max(0, -affinitySignal) + 0.15 * negativeLift) *
+    const negativeStrength = clamp((0.55 * negativeBreadth + 0.3 * Math.max(0, -affinitySignal) + 0.15 * negativeLift) *
       confidence * specificityWeight, 0, 1);
     const groups = new Set<string>();
     const representatives = positive.slice().sort((a, b) => b.weight - a.weight ||
