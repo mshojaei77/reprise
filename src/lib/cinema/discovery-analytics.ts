@@ -1,6 +1,7 @@
 import 'server-only';
 import { sql } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
+import { rankHomeShelves, type HomeShelfEvidence, type HomeShelfKey } from './home-module-ranking';
 
 export type DiscoveryMetrics = { impressions: number; opened: number; successful: number; repeated: number };
 
@@ -22,4 +23,27 @@ export async function discoveryMetrics(profile: string): Promise<DiscoveryMetric
     FROM recent
   `);
   return result?.rows[0] ?? { impressions: 0, opened: 0, successful: 0, repeated: 0 };
+}
+
+export async function homeShelfOrder(profile: string): Promise<HomeShelfKey[]> {
+  const result = await getDatabase()?.execute<{ surface: string; impressions: number; successful: number }>(sql`
+    SELECT surface, count(*)::int AS impressions,
+      count(*) FILTER (WHERE EXISTS (
+        SELECT 1 FROM interaction_state state
+        WHERE state.profile_id = recommendation_exposures.profile_id
+          AND state.media_id = recommendation_exposures.media_id
+          AND state.rating >= 8 AND state.rated_at >= recommendation_exposures.presented_at
+      ))::int AS successful
+    FROM recommendation_exposures
+    WHERE profile_id = ${profile}
+      AND presented_at >= now() - interval '180 days'
+      AND surface IN ('shelf_discover_your_next_favorite', 'shelf_explore_another_side_of_your_taste')
+    GROUP BY surface
+  `);
+  const evidence: Partial<Record<HomeShelfKey, HomeShelfEvidence>> = {};
+  for (const row of result?.rows ?? []) {
+    if (row.surface === 'shelf_discover_your_next_favorite') evidence.recommendations = row;
+    if (row.surface === 'shelf_explore_another_side_of_your_taste') evidence.exploration = row;
+  }
+  return rankHomeShelves(evidence);
 }

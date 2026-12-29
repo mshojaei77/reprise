@@ -14,6 +14,7 @@ import { RatingBadge } from '@/components/cinema/ui';
 import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 import { MixCovers } from '@/components/cinema/mix-covers';
 import { filterSessionCandidates } from '@/lib/cinema/session-intent';
+import { homeShelfOrder } from '@/lib/cinema/discovery-analytics';
 
 export default async function Home({ searchParams }: { searchParams: Promise<Params> }) {
   const [profile, params] = await Promise.all([activeProfile(), searchParams]);
@@ -44,7 +45,9 @@ async function NextWatch({ profile, params }: { profile: string; params: Params 
     ? requestedMinutes : null;
   const exploration = param(params, 'explore') === 'more' ? 'more' : 'familiar';
   const intentActive = Boolean(kind || mood || minutes || param(params, 'explore'));
-  const matches = await personalMatches(profile, intentActive ? 120 : 18);
+  const [matches, shelfOrder] = await Promise.all([
+    personalMatches(profile, intentActive ? 120 : 18), homeShelfOrder(profile),
+  ]);
   const titles = await titlesById(matches.map(match => match.id));
   const eligible = filterSessionCandidates(matches.flatMap(match => {
     const title = titles.get(match.id);
@@ -55,6 +58,14 @@ async function NextWatch({ profile, params }: { profile: string; params: Params 
     recommendationSource: match.retrieval_sources.join(','),
   }));
   const featured = picks[0];
+  const primaryShelf = picks.slice(1, 12);
+  const primaryIds = new Set([featured?.title.id, ...primaryShelf.map(item => item.title.id)]);
+  const lessRedundant = filterSessionCandidates(eligible, { kind, mood, minutes, exploration: 'more' });
+  const explorationItems = [
+    ...lessRedundant.flatMap(({ title, match }) => primaryIds.has(title.id) ? [] : [{ title,
+      description: match.short_reason, reason: match.explanation, recommendationSource: match.retrieval_sources.join(',') }]),
+    ...picks.slice(12).filter(item => !primaryIds.has(item.title.id)),
+  ].slice(0, 6);
   return <>
     {featured ? <Hero title={featured.title.title} label={intentActive ? 'Tonight’s Mix · Your cinema' : 'Your Cinema · Tonight’s pick'} featured mediaId={featured.title.id}
       image={await artwork(featured.title.id, true) ?? featured.title.backdropUrl}
@@ -98,8 +109,9 @@ async function NextWatch({ profile, params }: { profile: string; params: Params 
       </form>
     </details>
     <Suspense fallback={null}><MixCovers profile={profile} /></Suspense>
-    <Shelf title="Discover your next favorite" items={picks.slice(1, 12)} />
-    <Shelf title="Explore another side of your taste" items={picks.slice(12, 18)} wide />
+    {shelfOrder.map(section => section === 'recommendations'
+      ? <Shelf key={section} title="Discover your next favorite" items={primaryShelf} />
+      : <Shelf key={section} title="Explore another side of your taste" items={explorationItems} wide />)}
   </>;
 }
 
