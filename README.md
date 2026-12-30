@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="public/icon.svg" width="64" height="64" alt="Watchify logo">
+  <img src="src/app/icon.svg" width="64" height="64" alt="Watchify logo">
   <h1>Watchify</h1>
   <p><strong>Cinema, tuned to you.</strong></p>
   <p>Your movies, shows, and taste — on your own server.</p>
