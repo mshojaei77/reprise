@@ -33,6 +33,9 @@ jobs:
   recommender:
     name: Recommender tests
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: recommender
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,5 +44,5 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: 0.9.26
-      - run: uv sync --locked --project recommender --group dev --group ml
-      - run: uv run --locked --project recommender --group dev --group ml pytest -q
+      - run: uv sync --locked --group dev --group ml
+      - run: uv run --locked --group dev --group ml pytest -q
