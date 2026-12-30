@@ -26,28 +26,34 @@ docker compose run --rm --no-deps migrate node deploy/index-catalog.mjs
 
 Local JSON/CSV imports also accept optional `language`, `genres`, `directors`, `actors`, `themes`, `moods`, `communityRating` (0–10), and `communityVotes` (nonnegative integer). Supply tag/credit lists as JSON arrays or `|`-delimited CSV cells. Use ratings and vote counts from the same authorized source. Missing metadata stays unset and does not contribute to analytics. Theme and mood labels are catalog metadata, not model-generated tags.
 
-The asset mount serves owner-supplied WebP posters at `data/assets/<canonical-media-uuid>.webp` and wide backdrops at `data/assets/<canonical-media-uuid>-backdrop.webp`. No external poster is downloaded by the local catalog. The Taste Profile banner uses a color-graded [NASA/JPL lunar image, PIA00302](https://images.nasa.gov/details/PIA00302) as decorative artwork.
+The persistent `data/assets` mount serves owner-supplied WebP files and the bounded same-origin artwork cache. Normal browsing returns local hits immediately; it does not queue a full catalog mirror. A cache miss can retrieve a referenced image from an approved provider when offline mode and provider policy allow it. `ARTWORK_CACHE_MAX_MB` sets the cache limit. The Cinema DNA banner uses a color-graded [NASA/JPL lunar image, PIA00302](https://images.nasa.gov/details/PIA00302) as decorative artwork.
 
-## Private IMDb ratings import
+## IMDb rating import and sync
 
-The personal IMDb export is separate from the shared catalog import above. It requires the intended local account and database to exist. Do not target a demo, preview, offline-smoke, or review database. The importer validates the complete IMDb export before opening a database connection, requires an explicit profile, and never creates viewing events or preference signals.
+The signed-in Library page has an IMDb Sync view for reviewing and explicitly applying a local ratings import. A complete snapshot requires confirmation and is revalidated against current ratings and title identities before apply. Partial snapshots never infer deletions. Watchify never edits the user's IMDb account. No IMDb password or OAuth credential is used.
+
+The guarded CLI below is available for operator workflows and full audit output. It requires the intended local account and database to exist. Do not target a personal database when testing. The importer validates the complete file before opening a database connection and never fabricates viewing events from rating dates.
 
 First validate the file locally:
 
-```sh
-node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types deploy/import-imdb-ratings.mjs validate data/exports/imdb_ratings_export.csv
+```powershell
+node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types deploy/import-imdb-ratings.mjs validate data\exports\imdb_ratings_export.csv
 ```
 
-Then run a database-backed dry run and review all conflicts before applying:
+Choose the snapshot mode explicitly. Preview first; copy its operation ID into the apply command:
 
-```sh
-docker compose run --rm --no-deps -T migrate node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types deploy/import-imdb-ratings.mjs import --profile <username> --dry-run - < data/exports/imdb_ratings_export.csv
-docker compose run --rm --no-deps -T migrate node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types deploy/import-imdb-ratings.mjs import --profile <username> --apply - < data/exports/imdb_ratings_export.csv
-docker compose run --rm --no-deps migrate node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types deploy/import-imdb-ratings.mjs status --profile <username>
-docker compose run --rm --no-deps migrate node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types deploy/import-imdb-ratings.mjs unresolved --profile <username>
+```powershell
+node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types deploy/import-imdb-ratings.mjs import --profile <username> --mode complete --preview data\exports\imdb_ratings_export.csv
+node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types deploy/import-imdb-ratings.mjs import --profile <username> --mode complete --apply --operation-id <preview-operation-id> --confirm-complete data\exports\imdb_ratings_export.csv
+node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types deploy/import-imdb-ratings.mjs status --profile <username>
+node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types deploy/import-imdb-ratings.mjs unresolved --profile <username>
 ```
 
-The import key is the profile plus IMDb ID, so a byte-identical repeat is a no-op. A changed source row is reported as a conflict. Existing personal ratings are kept and recorded as `manual_rating_preserved`; IMDb ratings, rating dates, and original CSV row values remain separately attributable. Release dates with only a year or month stay at that precision in the retained source row; no day is invented. TV episodes remain episode records; `Short` and `Video` remain identifiable by their original source type.
+`partial` snapshots add or update only listed titles; they never infer removals. A `complete` snapshot is authoritative for the IMDb ratings previously imported into that profile: listed ratings replace local edits, and omitted IMDb-sourced ratings are removed. A preview is bound to the exact file, mode, mirror option, and current rating/viewing revision; if relevant state changes, create a fresh preview. Reapplying an already-applied operation ID is idempotent.
+
+Local-only ratings are preserved by default. To mirror the file exactly, preview with `--exact-mirror-local-only`, then apply with that same option plus both `--confirm-complete` and `--confirm-exact-mirror`. This explicitly removes ratings absent from the file, including ratings currently attributed to another provider. Without that option, a complete import only removes ratings in the same provider scope; an omission from IMDb does not delete a rating most recently supplied by Trakt or another provider.
+
+The source-account scope is `default` per local profile; imported accounts are not inferred and no IMDb credentials are used. Use a separate local profile for a different IMDb account. Snapshots retain validated source rows and each applied rating change is recorded in the interaction ledger. Removing a current rating may clear `Watched`/`Finished` state to preserve the rating invariant, but does not erase viewing events or watch counts. Release dates with only a year or month stay at that precision in the retained source row; no day is invented. TV episodes may remain catalog records, but Watchify does not offer active episode-by-episode progress tracking.
 
 ## Resumable provider enrichment
 
@@ -80,12 +86,12 @@ After provisioning the model, use a separate Compose project. This suite creates
 
 ```sh
 export REPRISE_PORT=49092
-docker compose -p reprise-offline-check up -d --build --wait
-node deploy/offline-smoke.mjs reprise-offline-check http://127.0.0.1:49092
-docker compose -p reprise-offline-check down
+docker compose -p watchify-offline-check -f compose.yaml -f deploy/compose.cleanroom.yaml up -d --build --wait
+node deploy/offline-smoke.mjs watchify-offline-check http://127.0.0.1:49092
+docker compose -p watchify-offline-check -f compose.yaml -f deploy/compose.cleanroom.yaml down
 ```
 
-The suite checks blocked provider routes, the same-origin browser policy, import replay, local sign-in, profile-private tracking, model-backed pgvector results, favorite-based discovery, item-level hiding, rewatch explanations, and restart persistence. The model was also verified separately with the container running under `--network none`.
+The overlay gives the test project its own database volume, artwork volume, and model directory under ignored `data/cleanroom-models/`. Provision the model into that directory before the smoke command if you want to test model-backed similarity. The suite checks blocked provider routes, the same-origin browser policy, import replay, local sign-in, profile-private tracking, model-backed pgvector results, favorite-based discovery, item-level hiding, rewatch ranking, and restart persistence. The model can also be verified separately with the container running under `--network none`.
 
 ## Upgrade and stop
 

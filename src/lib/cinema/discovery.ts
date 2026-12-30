@@ -1,5 +1,6 @@
 import 'server-only';
 import { and, eq, gt, inArray, isNotNull, or, sql, type SQL } from 'drizzle-orm';
+import { cache } from 'react';
 import { getDatabase } from '@/lib/db/connection';
 import { EMBEDDING_REVISION } from '@/lib/recommender-model';
 import { profileRevision, tasteSnapshot } from './profile-snapshot';
@@ -16,9 +17,18 @@ import { shortReason } from '@/lib/recommend/explain';
 import { eligibleRecommendations } from './recommendation-read-model';
 import { createRecommendationRefreshScheduler } from './recommendation-refresh-scheduler';
 import { providerFeatureAssignments, tmdbTasteFields } from './provider-features';
+import { HIGH_RATED_THRESHOLD } from './rating-rules';
+import { clearSmartWatchlistOrderCache } from './smart-watchlist-order';
 
 const snapshotKind = 'discovery';
-const snapshotModelRevision = `discovery-v4:${TASTE_PROFILE_VERSION}:${EMBEDDING_REVISION}`;
+const snapshotModelRevision = `discovery-v8:${TASTE_PROFILE_VERSION}:${EMBEDDING_REVISION}`;
+type EligibleMatchResult = {
+  payload: Awaited<ReturnType<typeof loadMatches>>;
+  profileRevision: string | null;
+  modelRevision: string | null;
+};
+const eligibleMatchCache = new Map<string, { expiresAt: number; value: Promise<EligibleMatchResult> }>();
+const eligibleMatchCacheTtlMs = 3_000;
 const scheduleRefresh = createRecommendationRefreshScheduler(async (profile, savedRevision) => {
   try {
     await refreshSnapshot(profile, savedRevision);
@@ -31,14 +41,14 @@ const scheduleRefresh = createRecommendationRefreshScheduler(async (profile, sav
 });
 
 export function requestRecommendationRefresh(profile: string) {
+  eligibleMatchCache.delete(profile);
+  clearSmartWatchlistOrderCache(profile);
   scheduleRefresh(profile, undefined, true);
 }
 
-export async function personalMatches(profile?: string, depth = 24) {
-  if (!profile) return [];
-  if (!Number.isInteger(depth) || depth < 1) throw new RangeError('Invalid recommendation depth.');
+const eligiblePersonalMatches = cache(async (profile: string) => {
   const db = getDatabase();
-  if (!db) return [];
+  if (!db) return { payload: [], profileRevision: null, modelRevision: null };
   const [snapshot] = await db.select({
     modelRevision: recommendationSnapshots.modelRevision,
     profileRevision: recommendationSnapshots.profileRevision,
@@ -48,31 +58,47 @@ export async function personalMatches(profile?: string, depth = 24) {
     eq(recommendationSnapshots.kind, snapshotKind),
   )).limit(1);
   if (!snapshot || !isRecommendationPayload(snapshot.payload)) {
-    scheduleRefresh(profile);
-    return [];
+    return { payload: [], profileRevision: null, modelRevision: null };
   }
-  if (snapshot.modelRevision === snapshotModelRevision) scheduleRefresh(profile, snapshot.profileRevision);
-  else scheduleRefresh(profile);
+  return {
+    payload: snapshot.payload,
+    profileRevision: snapshot.profileRevision,
+    modelRevision: snapshot.modelRevision,
+  };
+});
+
+export async function personalMatches(profile?: string, depth = 24) {
+  if (!profile) return [];
+  if (!Number.isInteger(depth) || depth < 1) throw new RangeError('Invalid recommendation depth.');
+  const now = Date.now();
+  let entry = eligibleMatchCache.get(profile);
+  if (!entry || entry.expiresAt <= now) {
+    const value = eligiblePersonalMatches(profile);
+    entry = { expiresAt: now + eligibleMatchCacheTtlMs, value };
+    eligibleMatchCache.set(profile, entry);
+    if (eligibleMatchCache.size > 24) eligibleMatchCache.delete(eligibleMatchCache.keys().next().value!);
+    void value.catch(() => { if (eligibleMatchCache.get(profile) === entry) eligibleMatchCache.delete(profile); });
+  } else {
+    eligibleMatchCache.delete(profile);
+    eligibleMatchCache.set(profile, entry);
+  }
+  const snapshot = await entry.value;
+  if (snapshot.modelRevision === snapshotModelRevision && snapshot.profileRevision) {
+    scheduleRefresh(profile, snapshot.profileRevision);
+  } else scheduleRefresh(profile);
   const ids = snapshot.payload.map(match => match.id);
   const ineligible = new Set<string>();
   if (ids.length) {
-    const liveStates = await db.select({ id: interactionState.mediaId }).from(interactionState).where(and(
-      eq(interactionState.profileId, profile),
-      inArray(interactionState.mediaId, ids),
-      or(
-        isNotNull(interactionState.rating),
-        gt(interactionState.watchCount, 0),
-        eq(interactionState.favorite, true),
-        eq(interactionState.liked, true),
-        eq(interactionState.watchlisted, true),
-        eq(interactionState.wouldRecommend, true),
-        eq(interactionState.wantsToRewatch, true),
-        eq(interactionState.hidden, true),
-        eq(interactionState.notInterested, true),
-        gt(interactionState.snoozedUntil, new Date()),
+    const liveStates = await getDatabase()?.select({ id: interactionState.mediaId }).from(interactionState).where(and(
+      eq(interactionState.profileId, profile), inArray(interactionState.mediaId, ids), or(
+        isNotNull(interactionState.rating), gt(interactionState.watchCount, 0),
+        eq(interactionState.favorite, true), eq(interactionState.liked, true), eq(interactionState.watchlisted, true),
+        eq(interactionState.wouldRecommend, true), eq(interactionState.wantsToRewatch, true),
+        eq(interactionState.hidden, true), eq(interactionState.notInterested, true),
+        isNotNull(interactionState.viewingStatus), gt(interactionState.snoozedUntil, new Date()),
       ),
     ));
-    for (const row of liveStates) ineligible.add(row.id);
+    for (const row of liveStates ?? []) ineligible.add(row.id);
   }
   return eligibleRecommendations(snapshot.payload, ineligible).slice(0, depth);
 }
@@ -110,6 +136,8 @@ async function refreshSnapshot(profile: string, savedRevision?: string) {
       updatedAt: new Date(),
     },
   });
+  eligibleMatchCache.delete(profile);
+  clearSmartWatchlistOrderCache(profile);
 }
 
 function isRecommendationPayload(value: unknown): value is Awaited<ReturnType<typeof loadMatches>> {
@@ -161,14 +189,14 @@ async function loadMatches(profile: string) {
       ), positive_base AS (
         SELECT normalized.*, normalized.title AS seed_title,
           s.rating, s.favorite, s.liked, s.would_recommend,
-          (s.rating >= 8 OR s.favorite OR s.liked OR s.would_recommend) AS strong_positive,
-          CASE WHEN s.rating >= 8 THEN 1.0 + 0.1 * (s.rating - 8)
+          (s.rating > ${HIGH_RATED_THRESHOLD} OR s.favorite OR s.liked OR s.would_recommend) AS strong_positive,
+          CASE WHEN s.rating > ${HIGH_RATED_THRESHOLD}
+            THEN 1.0 + 0.1 * greatest(0, s.rating - 7)
             WHEN s.favorite THEN 1.15 WHEN s.liked THEN 1.05 WHEN s.would_recommend THEN 1.0
-            WHEN s.rating = 7 THEN 0.35
             ELSE 0.5 END AS base_weight
         FROM normalized_media normalized
         JOIN interaction_state s ON s.media_id = normalized.id AND s.profile_id = ${profile}
-        WHERE (s.favorite OR s.liked OR s.would_recommend OR s.rating >= 7)
+        WHERE (s.favorite OR s.liked OR s.would_recommend OR s.rating > ${HIGH_RATED_THRESHOLD})
           AND NOT s.hidden AND NOT s.not_interested
       ), positive_seeds AS MATERIALIZED (
         SELECT positive_base.*,
@@ -197,7 +225,8 @@ async function loadMatches(profile: string) {
             SELECT 1 FROM interaction_state s
             WHERE s.profile_id = ${profile} AND s.media_id = normalized.id
               AND (s.rating IS NOT NULL OR s.watch_count > 0 OR s.favorite OR s.liked
-                OR s.watchlisted OR s.would_recommend OR s.wants_to_rewatch OR s.hidden OR s.not_interested)
+                OR s.watchlisted OR s.would_recommend OR s.wants_to_rewatch OR s.hidden OR s.not_interested
+                OR s.viewing_status IS NOT NULL)
           )
       ), positive_scores AS MATERIALIZED (
         SELECT c.id,
@@ -309,7 +338,8 @@ async function loadMatches(profile: string) {
           SELECT 1 FROM interaction_state s
           WHERE s.profile_id = ${profile} AND s.media_id = m.id
             AND (s.rating IS NOT NULL OR s.watch_count > 0 OR s.favorite OR s.liked
-              OR s.watchlisted OR s.would_recommend OR s.wants_to_rewatch OR s.hidden OR s.not_interested)
+              OR s.watchlisted OR s.would_recommend OR s.wants_to_rewatch OR s.hidden OR s.not_interested
+              OR s.viewing_status IS NOT NULL)
         )
       ORDER BY m.community_rating DESC NULLS LAST, m.community_votes DESC NULLS LAST, m.id
       LIMIT 80

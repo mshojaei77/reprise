@@ -220,11 +220,11 @@ export function buildStoryInterests(evidence: readonly StoryEvidence[]): StoryIn
 
   return [...buckets.values()].flatMap(({ rule, entries }): StoryInterest[] => {
     const positive = entries.filter(({ item }) =>
-      (item.rating !== null && item.rating >= 8) || item.favorite || item.liked);
+      isHighRated(item.rating) || item.favorite || item.liked);
     const negative = entries.filter(({ item }) =>
       (item.rating !== null && item.rating <= 4) || item.notInterested);
     const neutralWeight = entries
-      .filter(({ item }) => item.rating !== null && item.rating >= 5 && item.rating <= 7)
+      .filter(({ item }) => item.rating !== null && item.rating > 4 && item.rating <= HIGH_RATED_THRESHOLD)
       .reduce((sum, entry) => sum + entry.weight, 0);
     const positiveWeight = positive.reduce((sum, entry) => sum + entry.weight, 0);
     const negativeWeight = negative.reduce((sum, entry) => sum + entry.weight, 0);
@@ -293,3 +293,4 @@ export function buildStoryInterests(evidence: readonly StoryEvidence[]): StoryIn
     right.effectivePositiveSupport - left.effectivePositiveSupport ||
     left.displayLabel.localeCompare(right.displayLabel));
 }
+import { HIGH_RATED_THRESHOLD, isHighRated } from './rating-rules';

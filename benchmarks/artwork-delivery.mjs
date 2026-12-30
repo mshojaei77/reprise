@@ -7,6 +7,8 @@ const width = 384;
 const warmSampleCount = 30;
 const assets = process.env.REPRISE_ASSET_DIR;
 const baseUrl = process.env.WATCHIFY_ARTWORK_BASE_URL || 'http://127.0.0.1:3000';
+const cacheWritesAllowed = process.env.REPRISE_ARTWORK_DELIVERY_CACHE_WRITE !== 'false';
+const targetVariantKey = process.env.WATCHIFY_ARTWORK_VARIANT_KEY || null;
 const hash = value => createHash('sha256').update(value).digest('hex');
 
 function isImage(bytes) {
@@ -24,7 +26,6 @@ async function request(url) {
   const started = performance.now();
   const response = await fetch(url, {
     cache: 'no-store',
-    headers: { 'x-watchify-maintenance': 'repair' },
     signal: AbortSignal.timeout(10_000),
   });
   const bytes = Buffer.from(await response.arrayBuffer());
@@ -38,9 +39,6 @@ async function request(url) {
 }
 
 if (!assets) throw new Error('REPRISE_ASSET_DIR is required.');
-if (process.env.REPRISE_ARTWORK_DELIVERY_CACHE_WRITE !== 'false') {
-  throw new Error('Refusing to benchmark unless delivery-cache writes are disabled.');
-}
 
 const client = new pg.Client({
   connectionString: process.env.DATABASE_URL || `postgresql://reprise:${encodeURIComponent(process.env.POSTGRES_PASSWORD)}` +
@@ -66,6 +64,10 @@ try {
     }
     const deliverySource = source.toString();
     const variantKey = hash(`${deliverySource}#webp-v2-${width}`);
+    if (targetVariantKey && variantKey !== targetVariantKey) continue;
+    const sourceCachedOnDisk = existsSync(`${assets}/${hash(row.source)}`);
+    const variantFilePresentBefore = existsSync(`${assets}/${variantKey}`);
+    if (!sourceCachedOnDisk || (!targetVariantKey && cacheWritesAllowed && variantFilePresentBefore)) continue;
     const url = `${baseUrl}/api/assets?` + new URLSearchParams({
       url: row.source,
       v: '2',
@@ -78,8 +80,9 @@ try {
       fixture = {
         provider: row.provider,
         url,
-        sourceCachedOnDisk: existsSync(`${assets}/${hash(row.source)}`),
-        variantFilePresentBefore: existsSync(`${assets}/${variantKey}`),
+        variantKey,
+        sourceCachedOnDisk,
+        variantFilePresentBefore,
       };
       firstRequest = sample;
       break;
@@ -90,12 +93,20 @@ try {
     console.log(JSON.stringify({ kind: 'local-artwork-delivery', pass: false, reason: 'no reachable catalog image fixture' }));
     process.exitCode = 1;
   } else {
+    let variantFilePresentAfter = fixture.variantFilePresentBefore;
+    if (cacheWritesAllowed) {
+      const deadline = Date.now() + 10_000;
+      while (!variantFilePresentAfter && Date.now() < deadline) {
+        variantFilePresentAfter = existsSync(`${assets}/${fixture.variantKey}`);
+        if (!variantFilePresentAfter) await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }
     const warm = [];
     for (let index = 0; index < warmSampleCount; index++) warm.push(await request(fixture.url));
     const times = warm.map(item => item.elapsedMs);
     const failures = warm.filter(item => item.status !== 200 || !item.validImage).length;
     const p95Ms = percentile(times, 0.95);
-    const pass = failures === 0 && p95Ms < 30;
+    const pass = failures === 0 && p95Ms < 30 && (!cacheWritesAllowed || variantFilePresentAfter);
     console.log(JSON.stringify({
       kind: 'local-artwork-delivery',
       provider: fixture.provider,
@@ -107,13 +118,16 @@ try {
         elapsedMs: Math.round(firstRequest.elapsedMs * 100) / 100,
         sourceCachedOnDisk: fixture.sourceCachedOnDisk,
         variantFilePresentBefore: fixture.variantFilePresentBefore,
+        variantFilePresentAfter,
       },
+      variantKey: fixture.variantKey,
       warmSamples: warmSampleCount,
       warmFailures: failures,
       warmMedianMs: Math.round(percentile(times, 0.5) * 100) / 100,
       warmP95Ms: Math.round(p95Ms * 100) / 100,
       warmMaxMs: Math.round(Math.max(...times) * 100) / 100,
       budgetMs: 30,
+      cacheWritesAllowed,
       pass,
     }));
     if (!pass) process.exitCode = 1;

@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { SafeImage } from '@/components/cinema/safe-image';
 import { Panel } from '@/components/cinema/ui';
 import { media, mediaProviderMetadata } from '@/lib/db/schema';
@@ -52,6 +52,31 @@ export async function EpisodeCalendar() {
     </section>}
     <p className="cinema-meta">Schedule data is provided by <a href="https://www.tvmaze.com/" rel="noreferrer">TVmaze</a> under CC BY-SA. Times are shown as supplied by the broadcaster or service.</p>
   </>;
+}
+
+export async function UpcomingEpisodesFromCatalog() {
+  const db = getDatabase();
+  const nextAirDate = sql<string | null>`${mediaProviderMetadata.payload}->'nextEpisode'->>'airdate'`;
+  const rows = db ? await db.select({
+    mediaId: media.id, title: media.title, payload: mediaProviderMetadata.payload, airdate: nextAirDate,
+  }).from(mediaProviderMetadata).innerJoin(media, eq(media.id, mediaProviderMetadata.mediaId))
+    .where(and(eq(mediaProviderMetadata.provider, 'tvmaze'), eq(mediaProviderMetadata.status, 'complete'),
+      eq(media.kind, 'series'), sql`${nextAirDate} >= CURRENT_DATE::text`))
+    .orderBy(asc(nextAirDate), asc(media.title)).limit(6) : [];
+  const entries = rows.flatMap(row => {
+    const airdate = row.airdate;
+    const payload = row.payload as { nextEpisode?: { name?: unknown; airtime?: unknown } };
+    const episode = payload.nextEpisode;
+    if (!airdate || typeof episode?.name !== 'string') return [];
+    return [{ ...row, airdate, name: episode.name, airtime: typeof episode.airtime === 'string' ? episode.airtime : null }];
+  });
+  return <section className="premiere-episodes">
+    <div className="section-head"><h2>Next episodes</h2><Link className="cinema-text-link" href="/diary?view=calendar">Open TV schedule</Link></div>
+    {entries.length ? <ul>{entries.map(episode => <li key={episode.mediaId}>
+      <Link href={`/catalog/${episode.mediaId}`} prefetch={false}><strong>{episode.title}</strong><span>{episode.name}</span>
+        <time dateTime={episode.airdate}>{episode.airdate}{episode.airtime ? ` · ${episode.airtime}` : ''}</time></Link>
+    </li>)}</ul> : <p className="cinema-meta">No upcoming episodes are available from the cached schedules.</p>}
+  </section>;
 }
 
 function EpisodeCard({ episode }: { episode: Episode & { seriesId: string; seriesTitle: string; network: string | null } }) {

@@ -1,24 +1,30 @@
-# Reprise migration and release gates
+# Upgrading Watchify
 
-The consolidation is on `rebuild`. The protected remote `main` baseline is `27a0e0a490202cde2a7c3e51b87799e1302d64ed`. The annotated `pre-merge-python-legacy` tag peels to `9b4054c0d859c386c5de5b2ef3dc2d8a7f44c096`.
+Watchify updates use the existing PostgreSQL database and additive Drizzle migrations. The release does not replace the database or create a new account store.
 
-## What migrated
+## Before updating
 
-- The Next.js App Router remains the web framework. Existing `/api/tmdb/*`, movie and TV detail routes remain available to explicitly opted-in legacy development sessions. The default local paths need no provider credentials.
-- Drizzle migrations add canonical media IDs, a movie and series catalog with seasons and episodes, an interaction ledger, a current-state projection, local accounts, and revision-keyed pgvector embeddings. A source identifier is namespaced by provider and media kind.
-- FastAPI serves deterministic, explainable rewatch scores and local sentence embeddings. The Taste page uses indexed favorite plots for personalized discovery. The separate offline evaluator trains ALS and evaluates hybrid ranking. The rewatch model trainer targets observed future outcomes and is not connected to production predictions.
-- Compose starts a migration job, PostgreSQL, the recommender and Next.js. The database is on a named volume. Model and image directories are owner-controlled mounts. The [deployment runbook](deploy/README.md) includes backup and restore.
+1. Back up the database and `data/assets/` as described in the [deployment runbook](deploy/README.md#backup-and-restore).
+2. Keep the existing `.env` outside version control. Do not copy `.env.example` over an existing `.env`.
+3. Keep the same Docker Compose project identity. The internal project, database, and `REPRISE_*` names remain for compatibility; changing the Compose project identity can create a different named volume.
+4. Review the release notes for migration or provider changes.
 
-## Verified
+## Update
 
-- Real PostgreSQL with pgvector migrated successfully in the disposable Compose project. A PostgreSQL dump restored into a separate database.
-- The [offline acceptance suite](deploy/offline-smoke.mjs) covered the local catalog with no provider credentials, blocked legacy routes, import replay, profile sign-in, private tracking, model-backed similarity, item hiding and persisted state after restarting the services.
-- The pinned CPU embedding model loaded and generated vectors in a container with `--network none`. The evaluation protocol and measured results are in [the evaluation report](docs/RECOMMENDER_EVALUATION.md).
+From the existing checkout and the same Compose project:
 
-## Expanded Step 8 is open
+```sh
+git pull --ff-only
+docker compose up -d --build --wait
+docker compose ps
+```
 
-- No legacy PiratePlay data has been imported. Its `watch_count` can mean a progress update, so it must not be expanded into fabricated watch or rewatch events. Current provider imports populate the catalog; account history translation and profile export/deletion still need implementation.
-- Local ranking, learning and evaluation now have working paths, but production multi-dimensional affinity, item-item and ALS recommendations, calibrated rewatch predictions, and the complete suite of personalized feeds remain open. Real rewatch outcomes and held-out calibration are required for prediction claims.
-- GitHub does not report a project-level license. Confirm ownership and the scope of licensing for the inherited source and assets before labeling the project itself open source. The [dependency and cost audit](docs/SELF_HOSTING_AND_COST.md) covers the libraries and runtimes separately.
+Compose runs the migration service before the web container. Check that the database, recommender, and web services are healthy, then sign in and verify the existing Library, Watchlist, ratings, and account settings.
 
-Keep `main`, PiratePlay and `pirate-play-web` until the expanded release gates pass. If a replacement push is approved after validation, lease against the recorded pre-merge `main` SHA.
+Migration `0035_finished-requires-rating` preserves the interaction ledger, dates, and watch counts. For legacy rows marked `Finished` without a personal rating, it clears only the current status label; those entries appear as needing a rating until one is saved.
+
+## Rollback and restore
+
+If the web service fails, inspect `docker compose logs web recommender migrate`. Do not run `docker compose down -v`, delete the database volume, or recreate the Compose project to work around a migration error. Restore a verified backup into a separate database and follow the [backup and restore runbook](deploy/README.md#backup-and-restore) before switching the application.
+
+This document covers the Compose installation. It does not claim that every external provider cache or model artifact can be migrated between incompatible future versions; review release notes and provider terms before upgrading.

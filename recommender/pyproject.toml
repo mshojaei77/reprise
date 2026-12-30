@@ -1,7 +1,9 @@
 [project]
+# Keep the internal package name stable for existing local uv environments.
 name = "reprise-recommender"
 version = "0.1.0"
-description = "Stateless, explainable rewatch recommendations for Reprise"
+description = "Local recommendation and semantic-search service for Watchify"
+license = "Apache-2.0"
 requires-python = ">=3.11,<3.14"
 dependencies = [
   "fastapi>=0.115,<1.0",

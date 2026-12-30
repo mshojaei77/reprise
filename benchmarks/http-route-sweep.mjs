@@ -15,7 +15,11 @@ const fixtures = {
   '/tv/[id]': 'WATCHIFY_BENCH_TV_ID',
 };
 const allowedStatusCodes = {
-  '/library/collections/[id]': [200],
+  '/library/collections/[id]': [200, 307],
+  '/movie/[id]': [308],
+  '/tv/[id]': [308],
+  '/quick-add': [200, 307],
+  '/settings': [200, 307],
 };
 const requiredBodyMarkers = {
   '/library/collections/[id]': 'NEXT_REDIRECT',

@@ -1,0 +1,25 @@
+name: Recommendation quality report
+description: Report a ranking or explanation issue with a synthetic example.
+title: "[Recommendations]: "
+body:
+  - type: markdown
+    attributes:
+      value: "Please use a public or synthetic example. Never upload your private ratings, full watch history, account export, or database."
+  - type: input
+    id: surface
+    attributes:
+      label: Surface
+      placeholder: Discover, Home, Rewatch, Cinema DNA
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Synthetic example
+      description: Give the title type and a short explanation of what seems wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected ranking or evidence

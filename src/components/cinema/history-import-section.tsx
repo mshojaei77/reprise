@@ -14,7 +14,7 @@ export async function HistoryImportSection({ profile, params }: { profile: strin
       <Metrics items={[
         ['Imported ratings', data.summary.total], ['Matched titles', data.summary.matched],
         ['Viewed · date unknown', data.summary.confirmed], ['Excluded', data.summary.excluded],
-        ['Awaiting review', data.summary.reviewing],
+         ['Awaiting review', data.summary.reviewing],
       ]} />
       <p>Imported ratings and rating dates are preserved. Confirmation adds a separate unknown-date viewing event; it never copies the rating date into viewing history.</p>
       <p>Current import choice: <strong>{data.decision === 'ratings_only' ? 'ratings only' :

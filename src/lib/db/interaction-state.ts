@@ -1,12 +1,21 @@
 import type { interactionEvents } from './schema';
+import { isValidPersonalRating } from '../cinema/rating-rules';
 
 type Event = Pick<typeof interactionEvents.$inferSelect,
-  'id' | 'kind' | 'occurredAt' | 'source' | 'context' | 'revertsEventId'
+  'id' | 'kind' | 'occurredAt' | 'recordedAt' | 'source' | 'context' | 'revertsEventId'
 >;
 
 export function projectInteractions(events: readonly Event[]) {
   const reverted = new Set(events.flatMap((event) => event.revertsEventId ? [event.revertsEventId] : []));
   const positions = new Map(events.map((event, index) => [event.id, index]));
+  const eventById = new Map(events.map(event => [event.id, event]));
+  const affectsRating = (event: Event | undefined, seen = new Set<string>()): boolean => {
+    if (!event || seen.has(event.id)) return false;
+    if (event.kind === 'rating_submitted' || event.kind === 'rating_updated' || event.kind === 'rating_removed') return true;
+    if (event.kind !== 'interaction_reverted' || !event.revertsEventId) return false;
+    seen.add(event.id);
+    return affectsRating(eventById.get(event.revertsEventId), seen);
+  };
   const effective = events.flatMap((event, index) => {
     if (reverted.has(event.id)) return [];
     const replacement = event.context.replacesViewingEventId;
@@ -19,6 +28,8 @@ export function projectInteractions(events: readonly Event[]) {
     rating: null as number | null,
     ratedAt: null as Date | null,
     ratingSource: null as string | null,
+    ratingUpdatedAt: null as Date | null,
+    ratingRevision: 0,
     watchlisted: false,
     notInterested: false,
     hidden: false,
@@ -26,7 +37,7 @@ export function projectInteractions(events: readonly Event[]) {
     snoozedUntil: null as Date | null,
     wantsToRewatch: false,
     wouldRecommend: false,
-    viewingStatus: null as 'started' | 'finished' | 'abandoned' | null,
+    viewingStatus: null as 'started' | 'paused' | 'finished' | 'abandoned' | null,
     watchCount: 0,
     rewatchCount: 0,
     unknownDateWatchCount: 0,
@@ -40,15 +51,30 @@ export function projectInteractions(events: readonly Event[]) {
       case 'liked': state.liked = true; break;
       case 'like_removed': state.liked = false; break;
       case 'rating_submitted':
-      case 'rating_updated':
-        state.rating = Number(event.context.rating);
-        state.ratedAt = event.occurredAt;
+      case 'rating_updated': {
+        const rating = Number(event.context.rating);
+        if (!isValidPersonalRating(rating)) break;
+        state.rating = rating;
+        if (state.viewingStatus === null && state.watchCount > 0) state.viewingStatus = 'finished';
+        if (event.kind === 'rating_submitted' || event.context.replaceRatingDate === true || state.ratedAt === null) {
+          const importedDate = event.context.ratingDate;
+          const parsedImportedDate = typeof importedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(importedDate)
+            ? new Date(`${importedDate}T00:00:00.000Z`) : null;
+          state.ratedAt = parsedImportedDate && Number.isFinite(parsedImportedDate.getTime())
+            ? parsedImportedDate : event.occurredAt;
+        }
         state.ratingSource = event.source;
+        state.ratingUpdatedAt = event.recordedAt;
+        state.ratingRevision += 1;
         break;
+      }
       case 'rating_removed':
         state.rating = null;
         state.ratedAt = null;
         state.ratingSource = null;
+        state.ratingUpdatedAt = null;
+        state.ratingRevision += 1;
+        if (state.viewingStatus === 'finished') state.viewingStatus = null;
         break;
       case 'watchlist_added': state.watchlisted = true; break;
       case 'watchlist_removed': state.watchlisted = false; break;
@@ -71,10 +97,11 @@ export function projectInteractions(events: readonly Event[]) {
       case 'recommendation_intent_removed': state.wouldRecommend = false; break;
       case 'watch_started':
       case 'rewatch_started': state.viewingStatus = 'started'; break;
+      case 'watch_paused': state.viewingStatus = 'paused'; break;
       case 'watch_abandoned': state.viewingStatus = 'abandoned'; break;
       case 'watch_completed':
       case 'rewatch_completed':
-        state.viewingStatus = 'finished';
+        state.viewingStatus = isValidPersonalRating(state.rating) ? 'finished' : null;
         state.watchCount += 1;
         if (event.kind === 'rewatch_completed') state.rewatchCount += 1;
         if (!state.lastWatchedAt || event.occurredAt > state.lastWatchedAt) {
@@ -82,11 +109,30 @@ export function projectInteractions(events: readonly Event[]) {
         }
         break;
       case 'watch_date_unknown':
-        state.viewingStatus = 'finished';
+        state.viewingStatus = isValidPersonalRating(state.rating) ? 'finished' : null;
         state.watchCount += 1;
         state.unknownDateWatchCount += 1;
         break;
+      case 'episode_completed':
+        state.watchCount += 1;
+        if (event.context.viewingDateKnown === false) state.unknownDateWatchCount += 1;
+        else if (
+            (!state.lastWatchedAt || event.occurredAt > state.lastWatchedAt)) {
+          state.lastWatchedAt = event.occurredAt;
+        }
+        break;
+      case 'watch_status_removed':
+        state.viewingStatus = null;
+        break;
+      case 'interaction_reverted':
+        if (affectsRating(event)) {
+          state.ratingUpdatedAt = event.recordedAt;
+          state.ratingRevision += 1;
+        }
+        break;
     }
   }
+  // Viewing events remain historical evidence even when the current title
+  // classification is not valid under the watched-rating invariant.
   return state;
 }

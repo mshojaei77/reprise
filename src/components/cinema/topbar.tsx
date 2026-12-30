@@ -3,28 +3,28 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useSyncExternalStore, type FormEvent } from 'react';
-import { FiArrowLeft, FiArrowRight, FiBookOpen, FiBookmark, FiChevronLeft, FiCompass, FiFilm, FiHome, FiMenu, FiPlus, FiRepeat, FiSearch, FiSettings, FiStar, FiBarChart2 } from 'react-icons/fi';
+import { FiArrowLeft, FiArrowRight, FiBookmark, FiChevronLeft, FiCompass, FiFilm, FiCalendar, FiRotateCcw, FiPlusSquare, FiBarChart, FiHome, FiMenu, FiPlus, FiSearch, FiSettings, FiStar } from 'react-icons/fi';
 
 const links = [
-  ['/', 'Home', FiHome], ['/discover', 'Discover', FiCompass], ['/quick-add', 'Quick Add', FiPlus],
-  ['/library', 'Library', FiFilm], ['/watchlist', 'Watchlist', FiBookmark], ['/rewatches', 'Rewatch', FiRepeat],
-  ['/taste', 'Cinema DNA', FiStar], ['/diary', 'Diary', FiBookOpen], ['/statistics', 'Statistics', FiBarChart2],
+  ['/', 'Home', FiHome], ['/discover', 'Discover', FiCompass], ['/quick-add', 'Quick Add', FiPlusSquare],
+  ['/library', 'Library', FiFilm], ['/watchlist', 'Watchlist', FiBookmark], ['/rewatches', 'Rewatch', FiRotateCcw],
+  ['/taste', 'Cinema DNA', FiStar], ['/diary', 'Diary', FiCalendar], ['/statistics', 'Statistics', FiBarChart],
   ['/settings', 'Settings', FiSettings],
 ] as const;
 
 const prefetched = new Set<string>();
 let prefetchWindowStart = 0;
 let prefetchWindowCount = 0;
-function prefetchOnIntent(router: ReturnType<typeof useRouter>, href: string) {
+function prefetchOnIntent(router: ReturnType<typeof useRouter>, href: string, kind: 'auto' | 'shell' = 'auto') {
   const now = Date.now();
   if (now - prefetchWindowStart >= 5000) {
     prefetchWindowStart = now;
     prefetchWindowCount = 0;
   }
-  if (prefetched.has(href) || prefetchWindowCount >= 3) return;
+  if (prefetched.has(href) || prefetchWindowCount >= 6) return;
   prefetched.add(href);
   prefetchWindowCount += 1;
-  router.prefetch(href);
+  router.prefetch(href, { kind });
   if (prefetched.size > 24) prefetched.delete(prefetched.values().next().value!);
 }
 
@@ -34,11 +34,16 @@ export function Navigation({ compact = false }: { compact?: boolean }) {
   return <nav className={compact ? 'mobile-links' : 'side-links'} aria-label="Main navigation">
     {links.map(([href, label, Icon]) => {
       const active = pathname === href || (href !== '/' && pathname.startsWith(`${href}/`));
+      const prefetchable = href !== '/';
+      const shellPrefetch = ['/discover', '/library', '/watchlist', '/taste'].includes(href);
       return <Link key={href} href={href} aria-current={active ? 'page' : undefined}
         prefetch={false}
-        onMouseEnter={() => prefetchOnIntent(router, href)}
-        onFocus={() => prefetchOnIntent(router, href)}
-        onClick={event => event.currentTarget.closest('details')?.removeAttribute('open')}>
+        onMouseEnter={() => { if (prefetchable) prefetchOnIntent(router, href, shellPrefetch ? 'shell' : 'auto'); }}
+        onFocus={() => { if (prefetchable) prefetchOnIntent(router, href, shellPrefetch ? 'shell' : 'auto'); }}
+        onClick={event => {
+          prefetched.delete(href);
+          event.currentTarget.closest('details')?.removeAttribute('open');
+        }}>
         <Icon aria-hidden="true" /><span>{label}</span>
       </Link>;
     })}
@@ -114,12 +119,12 @@ export function Topbar({ account }: { account?: string }) {
     <HistoryControls />
     <form onSubmit={submitSearch} role="search" className="global-search">
       <FiSearch aria-hidden="true" />
-      <input ref={search} name="q" maxLength={200} aria-label="Search the catalog" placeholder="Search titles, people, genres…" />
+      <input ref={search} name="q" maxLength={200} aria-label="Search the catalog" placeholder="Search for movies, TV shows, people, genres…" />
       <kbd ref={shortcutHint} aria-hidden="true" />
     </form>
-    <Link href={account ? '/quick-add' : '/profile'} prefetch={false}
+    <Link href={account ? '/quick-add' : '/profile'} prefetch={Boolean(account)}
       onMouseEnter={() => prefetchOnIntent(router, account ? '/quick-add' : '/profile')}
-      className="cinema-button primary quick-link"><FiPlus aria-hidden="true" /> Quick Add</Link>
+      aria-label={account ? 'Quick Add' : 'Sign in'} title={account ? 'Quick Add' : 'Sign in'} className="cinema-button primary quick-link"><FiPlus aria-hidden="true" /> Quick Add</Link>
     {account ? <details className="account-menu">
       <summary aria-label={`Account: ${account}`} className="account-avatar">{account.charAt(0).toUpperCase()}</summary>
       <div><strong>{account}</strong><Link href="/settings" onClick={event => event.currentTarget.closest('details')?.removeAttribute('open')}>Account settings</Link>

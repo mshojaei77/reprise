@@ -7,12 +7,21 @@ import { editDiary } from '@/lib/cinema/actions';
 import { activity, pageNumber, param, type Params } from '@/lib/cinema/catalog';
 import { activeProfile } from '@/lib/local-session';
 import { EpisodeCalendar } from '@/components/cinema/episode-calendar';
+import { library } from '@/lib/cinema/personal';
 
 export default async function Diary({ searchParams }: { searchParams: Promise<Params> }) {
   const params = await searchParams;
   const profile = await activeProfile();
   const calendarView = param(params, 'view') === 'calendar';
-  const entries = calendarView ? [] : await activity(profile, 25, params);
+  const [entries, saved] = calendarView ? [[], { rows: [] }] : await Promise.all([
+    activity(profile, 25, params),
+    profile ? library(profile, 'watched', params) : Promise.resolve({ rows: [] }),
+  ]);
+  const eventTitles = new Set(entries.map(entry => entry.title.id));
+  const year = Number(param(params, 'viewYear'));
+  const legacyViewings = saved.rows.filter(row => row.state.watchCount > 0 && !eventTitles.has(row.title.id) &&
+    (!Number.isInteger(year) || !year || row.state.lastWatchedAt?.getUTCFullYear() === year));
+  const moreEntries = entries.length ? entries.length > 24 : saved.rows.length > 24;
   const allActivity = param(params, 'scope') === 'activity';
   return <main className="cinema-page">
     <header className="page-heading"><h1>Diary</h1>
@@ -53,8 +62,17 @@ export default async function Diary({ searchParams }: { searchParams: Promise<Pa
             </ActionForm>
           </details>}
         </li>;
-      })}</ol> : <Empty><p>No viewing entries match. Log a viewing or try a different filter.</p></Empty>}
-      <Pagination path="/diary" params={params} page={pageNumber(params)} more={entries.length > 24} />
+      })}</ol> : !legacyViewings.length && <Empty><p>No viewing entries match. Log a viewing or try a different filter.</p></Empty>}
+      {legacyViewings.length > 0 && <section className="cinema-stack">
+        <p className="cinema-meta">Some older viewing records have a saved count but no detailed event entry. Dates below are shown only when one was recorded.</p>
+        <ol className="cinema-stack">{legacyViewings.slice(0, 24).map(({ title, state }) => <li className="cinema-panel" key={title.id}>
+          <p className="cinema-meta">Saved viewing status · {state.watchCount} confirmed {state.watchCount === 1 ? 'viewing' : 'viewings'}
+            {state.lastWatchedAt ? ` · Last recorded ${new Date(state.lastWatchedAt).toISOString().slice(0, 10)}` : ' · Date not recorded'}
+            {state.rating !== null ? ` · Rated ${state.rating}/10` : ''}</p>
+          <h2><Link className="cinema-text-link" href={`/catalog/${title.id}`} prefetch={false}>{title.title}</Link></h2>
+        </li>)}</ol>
+      </section>}
+      <Pagination path="/diary" params={params} page={pageNumber(params)} more={moreEntries} />
     </>}
     </>}
   </main>;

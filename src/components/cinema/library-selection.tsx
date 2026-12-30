@@ -2,18 +2,21 @@
 
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import { FiCheck, FiPlus, FiRotateCcw, FiX } from 'react-icons/fi';
-import { batchCollectionMembership } from '@/lib/cinema/actions';
+import {
+  batchCollectionMembership, confirmSelectedTitlesWatched, saveSelectedTitlesRating, undoInteractionMutation,
+} from '@/lib/cinema/actions';
 import { sendFeedback, undoFeedback } from './card-actions';
 
 type CollectionOption = { id: string; name: string };
 type UndoState =
   | { kind: 'events'; eventIds: string[] }
+  | { kind: 'mutation'; mutationId: string }
   | { kind: 'collection'; collectionId: string; mediaIds: string[]; operation: 'add' | 'remove' };
 type SelectionContextValue = { selected: ReadonlySet<string>; toggle: (id: string) => void };
 const SelectionContext = createContext<SelectionContextValue | null>(null);
 
-export function LibrarySelectionProvider({ children, mediaIds, collections }: {
-  children: ReactNode; mediaIds: string[]; collections: CollectionOption[];
+export function LibrarySelectionProvider({ children, mediaIds, ratingsById, collections }: {
+  children: ReactNode; mediaIds: string[]; ratingsById: Record<string, number | null>; collections: CollectionOption[];
 }) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [collectionId, setCollectionId] = useState(collections[0]?.id ?? '');
@@ -22,6 +25,7 @@ export function LibrarySelectionProvider({ children, mediaIds, collections }: {
   const [message, setMessage] = useState('');
   const [undo, setUndo] = useState<UndoState | null>(null);
   const selected = new Set(selectedIds);
+  const unratedSelectedCount = selectedIds.filter(id => ratingsById[id] == null).length;
 
   function toggle(id: string) {
     setSelectedIds(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
@@ -59,6 +63,39 @@ export function LibrarySelectionProvider({ children, mediaIds, collections }: {
     finally { setPending(false); }
   }
 
+  async function markSelectedWatched() {
+    if (!selectedIds.length || pending) return;
+    if (unratedSelectedCount > 0 && !rating) {
+      setMessage(`Choose a fallback rating for the ${unratedSelectedCount} unrated title${unratedSelectedCount === 1 ? '' : 's'}.`);
+      return;
+    }
+    if (!window.confirm(`Confirm ${selectedIds.length} selected title${selectedIds.length === 1 ? '' : 's'} as watched?`)) return;
+    setPending(true);
+    setMessage('');
+    try {
+      const result = await confirmSelectedTitlesWatched(selectedIds, unratedSelectedCount ? rating : null);
+      if (result.error || !result.undoMutationId) { setMessage(result.message); return; }
+      setUndo({ kind: 'mutation', mutationId: result.undoMutationId });
+      setMessage(result.message);
+      setSelectedIds([]);
+    } catch { setMessage('Could not confirm the selected titles. No changes were saved.'); }
+    finally { setPending(false); }
+  }
+
+  async function saveSelectedRating() {
+    if (!selectedIds.length || !rating || pending) return;
+    setPending(true);
+    setMessage('');
+    try {
+      const result = await saveSelectedTitlesRating(selectedIds, rating);
+      if (result.error) { setMessage(result.message); return; }
+      if (result.undoMutationId) setUndo({ kind: 'mutation', mutationId: result.undoMutationId });
+      setMessage(result.message);
+      setSelectedIds([]);
+    } catch { setMessage('Could not save the selected ratings. No changes were saved.'); }
+    finally { setPending(false); }
+  }
+
   async function undoLastAction() {
     if (!undo || pending) return;
     setPending(true);
@@ -69,10 +106,16 @@ export function LibrarySelectionProvider({ children, mediaIds, collections }: {
         const restored = results.filter(result => !result.error).length;
         const failed = results.length - restored;
         setMessage(failed ? `${restored} actions undone; ${failed} could not be undone.` : 'Batch action undone.');
-      } else {
+      } else if (undo.kind === 'collection') {
         const result = await batchCollectionMembership({ collectionId: undo.collectionId, mediaIds: undo.mediaIds, operation: undo.operation });
         if (result.error) { setMessage(result.message); return; }
         setMessage(`Collection change undone for ${result.changedIds?.length ?? 0} titles.`);
+      } else {
+        const form = new FormData();
+        form.set('mutationId', undo.mutationId);
+        const result = await undoInteractionMutation({ message: '' }, form);
+        if (result.error) { setMessage(result.message); return; }
+        setMessage(result.message);
       }
       setUndo(null);
     } catch { setMessage('Could not undo the batch action. Refresh and retry.'); }
@@ -95,14 +138,15 @@ export function LibrarySelectionProvider({ children, mediaIds, collections }: {
           <button type="button" disabled={pending || !collectionId} onClick={applyCollection}><FiPlus /> Add to collection</button>
         </div>}
         <button type="button" disabled={pending} onClick={() => applyFeedback('watchlist', 'on', 'saved to watchlist')}>Add to watchlist</button>
-        <button type="button" disabled={pending} onClick={() => applyFeedback('alreadyWatched', 'on', 'marked as previously watched')}>Mark watched</button>
+         <button type="button" disabled={pending} onClick={markSelectedWatched}>
+           Mark watched{unratedSelectedCount ? ` · rate ${unratedSelectedCount}` : ''}
+         </button>
         <button type="button" disabled={pending} onClick={() => applyFeedback('loved', 'on', 'added to favorites')}>Favorite</button>
-        <label className="library-bulk-rate"><span className="sr-only">Rating for selected titles</span>
-          <select value={rating} onChange={event => setRating(event.target.value)}>
-            <option value="">Rate…</option>{Array.from({ length: 10 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}/10</option>)}
-          </select>
-        </label>
-        <button type="button" disabled={pending || !rating} onClick={() => applyFeedback('rating', rating, `rated ${rating}/10`)}>Save rating</button>
+         <label className="library-bulk-rate"><span className="sr-only">Rating or fallback for selected titles</span>
+           <input type="number" min={1} max={10} step="0.1" inputMode="decimal" placeholder="Rating / fallback"
+             value={rating} onChange={event => setRating(event.target.value)} />
+         </label>
+         <button type="button" disabled={pending || !rating} onClick={saveSelectedRating}>Save rating</button>
         {undo && <button type="button" className="library-bulk-undo" disabled={pending} onClick={undoLastAction}><FiRotateCcw /> Undo</button>}
         <button type="button" className="library-bulk-close" disabled={pending} aria-label="Clear selected titles" onClick={() => setSelectedIds([])}><FiX /></button>
         {message && <span className="library-bulk-message" role="status">{pending ? 'Saving… ' : ''}{message}</span>}

@@ -42,6 +42,9 @@ __pycache__/
 
 # private personal-cinema QA screenshots
 /docs/UI-UX/implementation-screenshots/
+/docs/UI-UX/Planned/
+/docs/todo/
+/artifacts/
 
 # vercel
 .vercel

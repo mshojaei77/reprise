@@ -1,0 +1,21 @@
+{
+  "watchify-demo-sea-of-silence": {
+    "poster": "/images/demo-posters/sea-of-silence.webp",
+    "backdrop": "/images/demo-posters/sea-of-silence.webp"
+  },
+  "watchify-demo-lighthouse-between": {
+    "poster": "/images/demo-posters/the-lighthouse-between.webp"
+  },
+  "watchify-demo-lantern-observatory": {
+    "poster": "/images/demo-posters/lantern-observatory.webp"
+  },
+  "watchify-demo-green-meridian": {
+    "poster": "/images/demo-posters/sea-of-silence.webp"
+  },
+  "watchify-demo-paper-moons": {
+    "poster": "/images/demo-posters/lantern-observatory.webp"
+  },
+  "watchify-demo-quiet-harbor": {
+    "poster": "/images/demo-posters/the-lighthouse-between.webp"
+  }
+}

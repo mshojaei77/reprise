@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fairBlendScore, rankBlendCandidates } from './blend-ranking';
+import { fairBlendScore, rankBlendCandidates, rankMovieNightVotes } from './blend-ranking';
 
 describe('consenting Cinema Blend ranking', () => {
   it('uses a symmetric score that moves toward the less enthusiastic profile', () => {
@@ -20,5 +20,16 @@ describe('consenting Cinema Blend ranking', () => {
 
   it('rejects invalid recommendation scores', () => {
     expect(() => fairBlendScore(1.1, 0.5)).toThrow(RangeError);
+  });
+
+  it('honors a veto and puts mutual yes votes before single yes votes', () => {
+    const result = rankMovieNightVotes([
+      { id: 'one-yes', voteA: 'yes' as const, voteB: null, rerank_score: 9 },
+      { id: 'both-yes', voteA: 'yes' as const, voteB: 'yes' as const, rerank_score: 5 },
+      { id: 'vetoed', voteA: 'maybe' as const, voteB: 'veto' as const, rerank_score: 10 },
+      { id: 'unvoted', voteA: null, voteB: null, rerank_score: 8 },
+    ]);
+    expect(result.ranked.map(item => item.id)).toEqual(['both-yes', 'one-yes', 'unvoted']);
+    expect(result.vetoed.map(item => item.id)).toEqual(['vetoed']);
   });
 });

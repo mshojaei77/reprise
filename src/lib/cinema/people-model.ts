@@ -71,7 +71,7 @@ export function rankPersonalPeople(
         work,
         weight: 1 / Math.sqrt(work.entries.length),
         average,
-        positive: (average !== null && average >= 8) || work.entries.some(entry => entry.favorite || entry.liked),
+        positive: (average !== null && isHighRated(average)) || work.entries.some(entry => entry.favorite || entry.liked),
         negative: (average !== null && average <= 4) || work.entries.some(entry => entry.notInterested),
       };
     });
@@ -132,3 +132,4 @@ export function rankPersonalPeople(
     right.affinity - left.affinity || right.independentSupport - left.independentSupport ||
     right.positiveSupport - left.positiveSupport || left.name.localeCompare(right.name));
 }
+import { isHighRated } from './rating-rules';

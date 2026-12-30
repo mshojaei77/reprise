@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { useActionState } from 'react';
 import { saveTastePreferences, type Feedback } from '@/lib/cinema/actions';
-import type { ExplicitTastePreference, PreferenceHorizon, PreferenceState } from '@/lib/cinema/taste-model';
+import type { ExplicitTastePreference, PreferenceHorizon, PreferenceState, TasteDimension } from '@/lib/cinema/taste-model';
 import type { PreferenceOption } from '@/lib/cinema/preference-catalog';
 import { preferenceKey } from '@/lib/cinema/preference-catalog';
 
@@ -14,6 +14,41 @@ const states: Array<[PreferenceState, string]> = [
   ['less', 'Less interested'],
   ['excluded', 'Exclude'],
 ];
+
+const quickStates: Array<[PreferenceState, string]> = [
+  ['strong', 'More'], ['neutral', 'Balanced'], ['less', 'Less'], ['excluded', 'Exclude'],
+];
+
+export function TasteQuickControls({ suggestions, initial }: {
+  suggestions: Array<{ dimension: TasteDimension; value: string }>;
+  initial: ExplicitTastePreference[];
+}) {
+  const [values, setValues] = useState(() => new Map(initial.map(item => [preferenceKey(item), {
+    dimension: item.dimension, value: item.value, state: item.state, horizon: item.horizon ?? 'long_term',
+  }])));
+  const [result, submit, pending] = useActionState(saveTastePreferences, { message: '' } satisfies Feedback);
+  const selected = [...values.values()];
+  return <form className="taste-quick-controls" action={submit}>
+    <input type="hidden" name="preferences" value={JSON.stringify(selected)} />
+    {suggestions.slice(0, 4).map(option => {
+      const key = preferenceKey(option);
+      const selectedState = values.get(key)?.state;
+      return <fieldset className="taste-quick-option" key={key}>
+        <legend>{option.value}</legend>
+        <div className="taste-quick-buttons">{quickStates.map(([state, label]) => <button key={state} type="button"
+          aria-pressed={selectedState === state} onClick={() => setValues(current => {
+            const next = new Map(current);
+            next.set(key, { ...option, state, horizon: current.get(key)?.horizon ?? 'long_term' });
+            return next;
+          })}>{label}</button>)}</div>
+      </fieldset>;
+    })}
+    <div className="cinema-row">
+      <button className="cinema-button primary" type="submit" disabled={pending}>{pending ? 'Saving…' : 'Save choices'}</button>
+      {result.message && <span className="cinema-feedback" role={result.error ? 'alert' : 'status'}>{result.message}</span>}
+    </div>
+  </form>;
+}
 
 export function TastePreferenceEditor({ options, initial }: {
   options: PreferenceOption[];

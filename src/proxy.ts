@@ -6,11 +6,8 @@ export function proxy(request: NextRequest) {
 
   const { pathname } = request.nextUrl;
   if (pathname === '/provider') return NextResponse.redirect(new URL('/settings?section=integrations', request.url));
-  if (pathname.startsWith('/api/tmdb') || pathname === '/_next/image') {
+  if (pathname === '/_next/image') {
     return NextResponse.json({ error: 'External integrations are disabled in offline mode.' }, { status: 503 });
-  }
-  if (pathname.startsWith('/movie/') || pathname.startsWith('/tv/')) {
-    return NextResponse.redirect(new URL('/catalog', request.url));
   }
 
   const response = NextResponse.next();

@@ -1,60 +1,100 @@
-# Watchify — Cinema, tuned to you.
+<div align="center">
+  <img src="public/icon.svg" width="64" height="64" alt="Watchify logo">
+  <h1>Watchify</h1>
+  <p><strong>Cinema, tuned to you.</strong></p>
+  <p>Your movies, shows, and taste — on your own server.</p>
+  <p>
+    <a href="https://github.com/mshojaei77/watchify/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mshojaei77/watchify/ci.yml?branch=main&label=CI" alt="CI status"></a>
+    <a href="https://github.com/mshojaei77/watchify/blob/main/LICENSE"><img src="https://img.shields.io/github/license/mshojaei77/watchify" alt="Apache-2.0 license"></a>
+    <a href="https://github.com/mshojaei77/watchify/stargazers"><img src="https://img.shields.io/github/stars/mshojaei77/watchify?style=social" alt="GitHub stars"></a>
+  </p>
+</div>
 
-A self-hosted movie and TV recommendation system built around a question ratings alone cannot answer: **what would you watch again?**
+<p align="center">
+  <img src="docs/assets/brand/watchify-social-preview.jpg" width="100%" alt="Watchify's charcoal and emerald cinema identity with a projector and film strip">
+</p>
 
-Finishing a title, loving it, recommending it to someone else, and wanting to revisit it are different observations. Watchify records each separately. The web app is the interface for collecting those signals and inspecting what the recommender does with them.
+Watchify is a self-hosted movie, TV, and anime companion for tracking your personal cinema and discovering what to watch next. It combines your ratings and viewing decisions with local metadata and semantic retrieval to build an editable picture of your taste.
 
-## What runs today
+It is a discovery and tracking app, not a streaming service or video player. Watchify is independent and is not affiliated with Spotify, Netflix, IMDb, TMDB, or the other provider brands it can integrate with. Screenshots below use fictional demo titles and synthetic ratings, not a real user's library.
 
-- **Local tracker:** owner-created profiles, a PostgreSQL catalog, title-level tracking, and an append-only interaction ledger. Movies, series, seasons, and episodes have separate identities.
-- **Explainable rewatches:** a versioned FastAPI ranker returns numeric contributions and reasons based on logged activity. `rewatch-rules-v1` allocates up to 50 points to rating, 30 to repeat viewing, and 20 to time away. It applies a cooldown and filters hidden and not-interested titles. This index is not a probability.
-- **Semantic retrieval:** a pinned 384-dimensional MiniLM model runs directly in Sentence Transformers on CPU. Indexed plots are compared with pgvector cosine distance. The Taste page shows explicit signals and recommends unseen titles with an indexed favorite as evidence. The catalog can run without the model; indexing is an explicit operation.
-- **Offline experimentation:** chronological evaluation compares popularity, TF–IDF, MiniLM, Implicit ALS, and weighted hybrid ranking. A separate experimental scikit-learn training command targets a completed rewatch within 90 days. Neither experiment supplies a production predicted probability.
+## See Watchify
 
-```text
-Local exports ─────► PostgreSQL catalog ───► Next.js catalog / private tracker
-                           │                       │
-                           │                      events ───► ledger + projection
-                           │                       │
-   pinned MiniLM ─► FastAPI encoder ─► pgvector    └──► FastAPI rewatch ranking
-                           │
-  historical snapshots ───┴──► offline baselines, hybrid ranking and ablations
+<p align="center">
+  <img src="docs/assets/screenshots/home.webp" width="32%" alt="Watchify home showing synthetic rating activity, creator affinity, and contextual mix controls">
+  <img src="docs/assets/screenshots/library.webp" width="32%" alt="Watchify Library showing three fictional rated titles, generated artwork, filtering, and IMDb Sync">
+  <img src="docs/assets/screenshots/statistics.webp" width="32%" alt="Watchify Statistics showing an overview and rating charts from synthetic demo ratings">
+</p>
+
+## What you can do
+
+- **Your Cinema** — a personalized home pick, recommendation shelves, and Cinema Mixes.
+- **Discover** — browse local titles, search by keywords or semantic similarity, and explore weekly discoveries, premieres, creators, and related-title radio.
+- **Cinema DNA** — inspect and edit interests inferred from your ratings and explicit preferences.
+- **Quick Add** — review candidates and rate, save, or dismiss titles.
+- **Library and Watchlist** — keep rated and saved titles organized, create Smart Watchlists, and manage favorites.
+- **IMDb import and sync** — preview partial or complete ratings exports before applying them. Complete imports are explicit and revision-checked; Watchify never edits your IMDb account.
+- **Rewatch, Diary, Statistics, and Replay** — revisit eligible titles and review your own recorded activity.
+- **Optional availability** — show streaming availability when an operator configures a Watchmode key and attribution.
+- **Local MCP tools** — expose read-only catalog and recommendation context to an MCP client on the same host; no network listener or mutation tools. See [docs/MCP.md](docs/MCP.md).
+
+TV tracking is series-level. Watchify does not offer active episode-by-episode progress tracking. Watched and Finished statuses require a personal rating; pausing is neutral and does not add negative taste evidence.
+
+## How recommendations work
+
+Watchify keeps the recommendation path local. It combines structured catalog retrieval, a locally provisioned MiniLM embedding model for semantic similarity, distinct personal rating and viewing signals, and explicit preferences. The model service is FastAPI; the app stores profiles, catalog data, interaction history, and pgvector embeddings in PostgreSQL.
+
+Watchify does not train a large language model, use a hosted AI API, or claim that an offline benchmark proves production recommendation accuracy. The public evaluation report separates MovieLens experiments from the private, single-profile production path and explains its limitations.
+
+```mermaid
+flowchart LR
+  P[Optional metadata providers] --> N[Server-side normalization]
+  N --> D[(Local PostgreSQL catalog)]
+  U[Ratings, views, and explicit preferences] --> E[(Append-only interaction ledger)]
+  E --> T[Cinema DNA and eligible candidates]
+  D --> T
+  D --> V[(pgvector semantic index)]
+  M[Local MiniLM model] --> V
+  V --> R[Personalized discovery and recommendation snapshots]
+  T --> R
+  R --> W[Watchify Next.js app]
 ```
 
-In the experimental hybrid, each generator supplies a normalized score and preserves its own contribution: `score = Σ(wᵢ × scoreᵢ) / Σ(wᵢ)`. Diversification subtracts a configurable penalty for similarity to already selected items. Explicit exclusions run first. ALS is fitted only when the evaluation data contains multiple active profiles and item overlap; content and semantic retrieval do not require multiple profiles. See [AI architecture](docs/AI_ARCHITECTURE.md) for what is and is not connected to the tracker.
+For the production paths, evaluation protocol, and known gaps, see [AI architecture](docs/AI_ARCHITECTURE.md) and [recommender evaluation](docs/RECOMMENDER_EVALUATION.md).
 
-## Self-host it
+## Quick start
 
-Install Docker Engine with Compose. Copy `.env.example` to `.env`, then set distinct random values for `POSTGRES_PASSWORD` and `RECOMMENDER_API_TOKEN`.
+Requirements: Docker Engine with Docker Compose. The Compose stack builds locally; no registry image, cloud database, or paid service is required.
 
 ```sh
-docker compose up -d --build
+git clone https://github.com/mshojaei77/watchify.git
+cd watchify
+cp .env.example .env
+```
+
+PowerShell users can use `Copy-Item .env.example .env` for the last command.
+
+In `.env`, set distinct random values for `POSTGRES_PASSWORD` and `RECOMMENDER_API_TOKEN`. Leave `REPRISE_OFFLINE_MODE=true` until you intentionally configure providers. The `REPRISE_*` names, the Compose project used by existing installations, and the `reprise-db` volume name are retained for data compatibility.
+
+```sh
+docker compose up -d --build --wait
 docker compose ps
-docker compose run --rm --no-deps migrate node deploy/create-profile.mjs alice
+docker compose run --rm --no-deps migrate node deploy/create-profile.mjs alex
 ```
 
-Open [localhost:3000](http://localhost:3000) and sign in with the generated password. Compose starts the migration, database, recommender, and web app. Only the web port is published. The default binds to loopback; configure HTTPS and secure cookies before opening it to other hosts.
+The profile command prints a generated password once; store it in a password manager. Then open [http://127.0.0.1:3000](http://127.0.0.1:3000) and sign in with the username and password it displayed.
 
-Import catalog entries from local JSON or CSV, IMDb exports, Letterboxd CSV, or a supported Trakt JSON export shape. These imports copy **catalog data**, not inferred viewing history or ratings. Example JSON:
-
-```json
-[
-  {
-    "id": "my-film",
-    "kind": "movie",
-    "title": "My Film",
-    "overview": "An astronaut explores an abandoned station."
-  }
-]
-```
+The first install has an empty local catalog. Add titles through the Library IMDb ratings import, or import a local JSON catalog:
 
 ```sh
 docker compose run --rm --no-deps -T migrate node deploy/import-catalog.mjs json - < titles.json
 ```
 
-### Provision semantic search
+Optional TMDB enrichment requires an operator-provided `TMDB_API_KEY` and setting `REPRISE_OFFLINE_MODE=false`. The app and data remain local; external requests are made only when enabled.
 
-On the host, from the repository root, install uv and Python 3.11–3.13 (3.12 matches the container). Allow connectivity for the one-time setup:
+### Optional semantic model
+
+Basic tracking and local catalog use do not require downloaded model weights. To enable local semantic embeddings, install `uv` and Python 3.11–3.13, then from the repository root:
 
 ```sh
 uv sync --project recommender --locked --group ml
@@ -62,13 +102,35 @@ HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_TELEMETRY=1 uv run --project recommender --l
 docker compose run --rm --no-deps migrate node deploy/index-catalog.mjs
 ```
 
-The model files are approximately 92 MB. Plan for several GB of disk for images and Python dependencies, in addition to your catalog and database. CPU is the default. Docker uses a read-only mount of `data/models/`; the model cache is not part of Git. [Model card](docs/MODEL_CARD.md) documents the selected revision, license, limits, and offline verification.
+The pinned MiniLM weights are about 92 MB. The default inference device is CPU. The model license and revision are recorded in the [model card](docs/MODEL_CARD.md).
 
-### Evaluate and operate it
+## Providers and attribution
 
-- [Recommender evaluation](docs/RECOMMENDER_EVALUATION.md): chronology, ablations, and a measured MovieLens 100K rating holdout. Hybrid reached **0.211 NDCG@10**, compared with **0.203** for ALS and **0.170** for popularity. The run did not validate rewatch prediction.
-- [Deployment runbook](deploy/README.md): imports, indexing, training, health checks, logs, backups, restore, updates, and shutdown.
-- [Self-hosting and costs](docs/SELF_HOSTING_AND_COST.md): runtime licenses, optional provider boundaries, and network requirements.
-- [Migration and release gates](MIGRATION.md): what remains before release.
+TMDB is the primary metadata and artwork source when enabled. Its API is free for non-commercial use with the required attribution; commercial use needs a separate license. Watchify is not endorsed or certified by TMDB. Optional OMDb, Fanart.tv, TVmaze, Trakt, and Watchmode features follow provider-specific credentials, caching, attribution, and quota policies. The app's Settings → Integrations page shows their configured status and policies. MyAnimeList metadata is not persisted while its usage and retention terms remain unverified.
 
-**Roadmap:** complete the inspectable multi-dimensional taste dashboard, wire the hybrid discovery and collaborative generators into live feeds, and validate any rewatch probability on real historical outcomes. Synthetic fixtures establish that the pipelines run; they do not establish ranking quality.
+Read [self-hosting and costs](docs/SELF_HOSTING_AND_COST.md) before enabling a provider. Provider data, artwork, and user-uploaded images retain their own rights and terms; the software license below does not relicense them.
+
+## Privacy and data ownership
+
+Your profile, ratings, viewing history, preferences, watchlists, and collections are stored in the local PostgreSQL volume. Watchify does not send personal ratings or viewing history to metadata providers and does not include third-party analytics. If you enable a provider, its server receives the title lookups needed for that feature. Database dumps include sensitive account and session data; keep backups private. See the [backup and restore runbook](deploy/README.md#backup-and-restore).
+
+## Technology
+
+| Area | Technology |
+|---|---|
+| Web app | Next.js App Router, React, TypeScript |
+| Data and vectors | PostgreSQL, pgvector, Drizzle ORM |
+| Local recommendation service | FastAPI, Sentence Transformers, MiniLM |
+| Development and deployment | Docker Compose, Vitest, pytest, uv |
+
+## Contributing
+
+Small, focused fixes and careful recommendation or provider improvements are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md), run the tests and lint checks, and use the issue templates for bugs or feature requests. Do not post personal rating exports, private screenshots, API credentials, database dumps, or session data in issues.
+
+The [public roadmap](docs/ROADMAP.md) distinguishes available capabilities from work still in progress. For security reports, use [SECURITY.md](SECURITY.md).
+
+## License and acknowledgments
+
+Watchify software is licensed under [Apache-2.0](LICENSE). Third-party dependencies and media content have their own licenses. TMDB is a source of metadata and imagery when enabled; Watchify is not endorsed or certified by TMDB. See [data, artwork, and model attribution](docs/ATTRIBUTION.md) for provider and asset notes.
+
+If Watchify helps you find something worth watching, consider starring the repository or contributing a focused improvement.

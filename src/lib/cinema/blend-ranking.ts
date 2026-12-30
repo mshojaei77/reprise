@@ -1,4 +1,14 @@
 export type BlendCandidate = { id: string; scoreA: number; scoreB: number };
+export type MovieNightVote = 'yes' | 'maybe' | 'veto' | null;
+
+export function rankMovieNightVotes<T extends { voteA: MovieNightVote; voteB: MovieNightVote; rerank_score: number }>(items: readonly T[]) {
+  const vetoed = items.filter(item => item.voteA === 'veto' || item.voteB === 'veto');
+  const rank = (item: T) => Number(item.voteA === 'yes' && item.voteB === 'yes') * 2 +
+    Number(item.voteA === 'yes' || item.voteB === 'yes');
+  const ranked = items.filter(item => item.voteA !== 'veto' && item.voteB !== 'veto')
+    .slice().sort((a, b) => rank(b) - rank(a) || b.rerank_score - a.rerank_score);
+  return { ranked, vetoed };
+}
 
 export function fairBlendScore(scoreA: number, scoreB: number): number {
   if (!Number.isFinite(scoreA) || !Number.isFinite(scoreB) || scoreA < 0 || scoreA > 1 || scoreB < 0 || scoreB > 1) {

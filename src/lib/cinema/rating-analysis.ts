@@ -43,7 +43,7 @@ export function genreRatingProfile(
 
   const grouped = new Map<string, number[]>();
   for (const title of titles) {
-    if (title.rating === null) continue;
+    if (!isValidPersonalRating(title.rating)) continue;
     for (const genre of new Set(title.genres.map(value => value.trim()).filter(usableFeature))) {
       const ratings = grouped.get(genre) ?? [];
       ratings.push(title.rating);
@@ -56,7 +56,7 @@ export function genreRatingProfile(
       genre,
       count: ratings.length,
       average: rounded(ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length),
-      high: ratings.filter(rating => rating >= 8).length,
+      high: ratings.filter(rating => rating > HIGH_RATED_THRESHOLD).length,
       low: ratings.filter(rating => rating <= 4).length,
     }))
     .filter(profile => profile.count >= minSampleSize)
@@ -77,12 +77,12 @@ export function ratingFeatureProfile(
     throw new RangeError('Prior weight must be nonnegative.');
   }
 
-  const allRatings = titles.flatMap(title => title.rating === null ? [] : [title.rating]);
+  const allRatings = titles.flatMap(title => isValidPersonalRating(title.rating) ? [title.rating] : []);
   if (!allRatings.length) return [];
   const baseline = allRatings.reduce((sum, rating) => sum + rating, 0) / allRatings.length;
   const grouped = new Map<string, number[]>();
   for (const title of titles) {
-    if (title.rating === null) continue;
+    if (!isValidPersonalRating(title.rating)) continue;
     for (const feature of new Set(title.features.map(value => value.trim()).filter(usableFeature))) {
       const ratings = grouped.get(feature) ?? [];
       ratings.push(title.rating);
@@ -102,7 +102,7 @@ export function ratingFeatureProfile(
         average: rounded(average),
         adjustedAverage: rounded(adjustedAverage),
         affinity: rounded(adjustedAverage - baseline),
-        high: ratings.filter(rating => rating >= 8).length,
+        high: ratings.filter(rating => rating > HIGH_RATED_THRESHOLD).length,
         low: ratings.filter(rating => rating <= 4).length,
       };
     })
@@ -114,8 +114,8 @@ export function ratingFeatureProfile(
 export function ratingDistribution(titles: readonly RatedTitle[]): Array<[string, number]> {
   const counts = Array.from({ length: 10 }, () => 0);
   for (const title of titles) {
-    if (title.rating !== null && Number.isInteger(title.rating) && title.rating >= 1 && title.rating <= 10) {
-      counts[title.rating - 1] += 1;
+    if (isValidPersonalRating(title.rating)) {
+      counts[Math.min(9, Math.round(title.rating) - 1)] += 1;
     }
   }
   return counts.map((count, index) => [String(index + 1), count]);
@@ -135,7 +135,7 @@ export function ratingTimeline(
   const grouped = new Map<string, number[]>();
   const monthIndexes: number[] = [];
   for (const title of titles) {
-    if (title.rating === null || !title.ratedAt || Number.isNaN(title.ratedAt.getTime())) continue;
+    if (!isValidPersonalRating(title.rating) || !title.ratedAt || Number.isNaN(title.ratedAt.getTime())) continue;
     const month = `${title.ratedAt.getUTCFullYear()}-${String(title.ratedAt.getUTCMonth() + 1).padStart(2, '0')}`;
     const ratings = grouped.get(month) ?? [];
     ratings.push(title.rating);
@@ -164,3 +164,4 @@ export function ratingTimeline(
     };
   });
 }
+import { HIGH_RATED_THRESHOLD, isValidPersonalRating } from './rating-rules';

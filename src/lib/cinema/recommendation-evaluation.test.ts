@@ -36,6 +36,8 @@ describe('personal recommendation evaluation', () => {
     expect(split.training.every(item => new Date(item.ratedAt).getTime() < new Date(split.holdout[0].ratedAt).getTime())).toBe(true);
     expect(report.quantityFirst.map(item => item.alpha)).toEqual([0, 0.05, 0.1, 0.15, 0.2]);
     expect(report.quantityFirst.every(item => item.metrics.candidates === split.holdout.length)).toBe(true);
+    expect(report.communityRelative.map(item => item.adjustment)).toEqual([0, 0.05, 0.1, 0.15, 0.2]);
+    expect(report.communityRelative.every(item => item.metrics.candidates === split.holdout.length)).toBe(true);
     expect(report.legacyRatingIntensity.candidates).toBe(split.holdout.length);
   });
 });

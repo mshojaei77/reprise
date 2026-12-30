@@ -1,7 +1,7 @@
 import 'server-only';
 import { and, eq, isNull, or } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
-import { profileBlends, profiles } from '@/lib/db/schema';
+import { movieNightVotes, profileBlends, profiles } from '@/lib/db/schema';
 import { personalMatches } from './discovery';
 import { titlesById, type Title } from './catalog';
 import { rankBlendCandidates } from './blend-ranking';
@@ -13,9 +13,14 @@ export type MovieNightItem = {
   recommendationSource: string;
   redundancy: number;
   rerank_score: number;
+  voteA: 'yes' | 'maybe' | 'veto' | null;
+  voteB: 'yes' | 'maybe' | 'veto' | null;
 };
 
 export async function movieNightForProfile(profile: string): Promise<{
+  blendId: string;
+  profileAId: string;
+  profileBId: string;
   partnerName: string;
   items: MovieNightItem[];
 } | null> {
@@ -32,6 +37,9 @@ export async function movieNightForProfile(profile: string): Promise<{
     Promise.all([personalMatches(blend.profileAId, 120), personalMatches(blend.profileBId, 120)]),
   ]);
   if (!partner) return null;
+  const votes = await db.select({ mediaId: movieNightVotes.mediaId, profileId: movieNightVotes.profileId, vote: movieNightVotes.vote })
+    .from(movieNightVotes).where(eq(movieNightVotes.blendId, blend.id));
+  const voteByKey = new Map(votes.map(item => [`${item.profileId}:${item.mediaId}`, item.vote]));
   const byB = new Map(forB.map(match => [match.id, match]));
   const mutual = rankBlendCandidates(forA.flatMap(match => {
     const other = byB.get(match.id);
@@ -51,7 +59,9 @@ export async function movieNightForProfile(profile: string): Promise<{
       recommendationSource: 'cinema_blend',
       redundancy: Math.max(0, 1 - match.score),
       rerank_score: match.score,
+      voteA: voteByKey.get(`${blend.profileAId}:${match.id}`) ?? null,
+      voteB: voteByKey.get(`${blend.profileBId}:${match.id}`) ?? null,
     }];
   });
-  return { partnerName: partner.name, items };
+  return { blendId: blend.id, profileAId: blend.profileAId, profileBId: blend.profileBId, partnerName: partner.name, items };
 }

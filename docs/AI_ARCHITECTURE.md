@@ -1,23 +1,55 @@
-# AI architecture
+# Watchify recommendation architecture
+
+Watchify is a local profile-level recommender. It uses catalog metadata and one person's saved ratings, viewing decisions, and explicit preferences. The production path does not pool user histories, perform collaborative filtering, call a hosted LLM, or return calibrated probabilities.
 
 ## Production paths
 
-Next.js owns the catalog and profile session. The ledger records likes, favorites, ratings, started and completed views, completed rewatches, abandonment, and stated intent independently. Interaction writes resolve the profile from its local session and commit the event and current-state projection together. FastAPI receives only the data needed for ranking and is reachable on the private Compose network.
+### Personal discovery
 
-- **Rewatch:** previously completed titles, with hidden / not-interested filters, minimum time away, rating points, bounded repeat history, and bounded time away. An explicit ranking version and score decomposition travel with the response.
-- **Semantic similarity:** MiniLM converts title and overview into a normalized vector, indexed per title and exact model revision. Retrieval uses pgvector cosine distance and ignores rows whose source text no longer matches. It does not infer a taste preference or explain a causality from cosine distance.
-- **Personal discovery:** `personalMatches` combines profile-level semantic retrieval with a structured catalog-query channel. It learns from distinct ratings and explicit signals, reduces correlated episode / collection evidence, and keeps low-rated evidence separate from positive evidence. Confirmed explicit preferences add a separate score or exclusion; they are never inferred from ratings. Candidate sources and score components remain inspectable.
-- **Feed boundaries:** Home, Discover, and Taste Profile use the personal discovery ranking for different jobs: a focused next-watch pick, a searchable catalog with explainable candidates, and a view of the evidence behind the profile. Rewatch ranking remains separate and can only use confirmed viewing history.
-- **Diversity and exclusion:** personalized discovery excludes rated, confirmed-watched, watchlisted, hidden, and not-interested titles. A second pass limits collection / series concentration and penalizes feature overlap; it trades some relevance for a broader shelf.
-- **Cold start:** the local catalog works without history, and an indexed title can show semantic neighbors without an account. The rewatch feed stays empty before there is eligible history.
-- **Private explicit preferences:** a per-profile editor writes only after the user saves. A review marker distinguishes an intentional empty selection from untouched suggestions, and is included in the private profile export.
+`personalMatches` combines two candidate sources:
+
+1. Structured retrieval over the local PostgreSQL catalog.
+2. pgvector similarity against profile and title embeddings, when the optional local model has been provisioned and the catalog has been indexed.
+
+The TypeScript taste model combines independent positive evidence, negative evidence, format-aware features, and explicit preference corrections. It down-weights correlated franchise or collection evidence so a cluster of related titles does not overwhelm unrelated interests. Watched, rated, hidden, dismissed, and watchlisted titles are removed according to the surface's eligibility policy.
+
+Current profile-model revision: `multi-interest-taste-v13-community-neutral-default`. Embeddings use `sentence-transformers/all-MiniLM-L6-v2`, pinned at revision `c9745ed1d9f207416be6d2e6f8de32d1f16199bf`, with 384 dimensions. The model runs locally on CPU by default. It is an encoder for semantic retrieval, not a generative model.
+
+Recommendation reasons are generated from the same retrieved evidence and are available on demand in the interface. They describe the evidence that contributed to a result; they are not causal explanations or probabilities.
+
+### Rewatch
+
+Rewatch uses confirmed personal history and a deterministic FastAPI score (`rewatch-rules-v2`). Its components include rating, repeated viewing, and time away. The score is a ranking signal, not a probability that someone will rewatch a title. Eligibility and cooldown rules are applied before results reach the page.
+
+### Snapshots and updates
+
+The app publishes versioned recommendation snapshots and keeps the existing projection and event ledger. A rating or preference update schedules a background refresh; ordinary page navigation reads the latest valid data and does not synchronously rebuild the full profile. Hiding or dismissing a title is applied immediately to eligibility.
+
+### Community ratings
+
+Where community ratings are available, Watchify can show same-title differences for context. The current ranking adjustment defaults to neutral; the available personal holdout did not demonstrate an improvement from adding community weight. See [evaluation and limitations](RECOMMENDER_EVALUATION.md).
 
 ## Experimental paths
 
-`multi-interest-taste-v1` is the versioned profile model used by production discovery. Positive and negative evidence stay separate; correlated items are down-weighted, established positive interests shield features, and explicit exclusions take precedence. This is a profile-level content recommender, not collaborative evidence.
+`recommender/evaluation/benchmark.py` compares popularity, TF–IDF, MiniLM, implicit ALS, and a hybrid over one fixed candidate set. ALS is an offline experiment and is not a production signal. The reported MovieLens results are one chronological experiment on titles and genres; they do not prove the quality of Watchify's current personal discovery path.
 
-`hybrid-v1` combines normalized component scores and retains raw generator scores plus weighted contributions. The benchmark includes popularity, TF–IDF content, semantic profile similarity and collaborative ALS. Positive-only ALS input and a cohort-size / overlap guard limit when collaborative scoring is available. The diversity term subtracts the maximum similarity to any title already selected, scaled by a configurable weight. The benchmark is deterministic and applies the same cutoff and candidate pool to every baseline.
+`recommender/evaluation/rewatch_intent.py` is an experimental trainer for an observed future rewatch outcome. It is not connected to production and has no real-profile calibration result.
 
-`logistic-rewatch-90d-v1` predicts an **observed** repeat view in the next 90 days from point-in-time features. It uses stated intent as one feature, not the label, and discards incomplete outcome windows. Model parameters are portable JSON, not executable pickle. It is not used to serve probabilities. It still needs real, eligible viewing observations, a calibration split, and prospective validation.
+No RAG pipeline, hosted model endpoint, or LLM generation is part of the production recommendation path.
 
-The benchmarked ALS path is not a production signal: the personal installation does not pool user histories or claim collaborative evidence. Production ranking quality and rewatch calibration still need locally collected, consented, time-separated outcomes. No RAG system, LLM, or hosted inference is involved.
+## Data flow
+
+```mermaid
+flowchart LR
+  P[Optional metadata providers] --> N[Server-side normalization]
+  N --> D[(Local catalog in PostgreSQL)]
+  A[Local ratings and viewing ledger] --> T[Multi-interest profile and eligibility]
+  D --> T
+  D --> V[(pgvector title embeddings)]
+  M[Optional local MiniLM encoder] --> V
+  V --> C[Semantic candidates]
+  T --> R[Structured retrieval, scoring, and diversity]
+  C --> R
+  R --> S[(Versioned local snapshots)]
+  S --> W[Watchify UI]
+```

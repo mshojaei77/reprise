@@ -15,6 +15,7 @@ export const interactionKind = pgEnum('interaction_kind', [
   'liked', 'like_removed', 'would_recommend', 'recommendation_intent_removed', 'watch_abandoned',
   'watch_date_unknown', 'taste_signal_excluded', 'taste_signal_included',
   'recommendation_snoozed', 'recommendation_snooze_cleared',
+  'watch_status_removed', 'watch_paused', 'episode_completed',
 ]);
 
 export const profiles = pgTable('profiles', {
@@ -160,7 +161,7 @@ export const interactionEvents = pgTable('interaction_events', {
   check('interaction_events_rating', sql`
     CASE WHEN ${table.kind} IN ('rating_submitted', 'rating_updated')
       THEN CASE WHEN jsonb_typeof(${table.context}->'rating') = 'number'
-        THEN (${table.context}->>'rating')::numeric BETWEEN 0 AND 10 ELSE false END
+        THEN (${table.context}->>'rating')::numeric BETWEEN 1 AND 10 ELSE false END
       ELSE true END
   `),
   index('interaction_events_profile_media_sequence').on(table.profileId, table.mediaId, table.sequence),
@@ -174,6 +175,8 @@ export const interactionState = pgTable('interaction_state', {
   rating: real('rating'),
   ratedAt: timestamp('rated_at', { withTimezone: true }),
   ratingSource: text('rating_source'),
+  ratingUpdatedAt: timestamp('rating_updated_at', { withTimezone: true }),
+  ratingRevision: integer('rating_revision').notNull().default(0),
   watchlisted: boolean('watchlisted').notNull(),
   notInterested: boolean('not_interested').notNull(),
   hidden: boolean('hidden').notNull(),
@@ -181,13 +184,15 @@ export const interactionState = pgTable('interaction_state', {
   snoozedUntil: timestamp('snoozed_until', { withTimezone: true }),
   wantsToRewatch: boolean('wants_to_rewatch').notNull(),
   wouldRecommend: boolean('would_recommend').notNull().default(false),
-  viewingStatus: text('viewing_status').$type<'started' | 'finished' | 'abandoned'>(),
+  viewingStatus: text('viewing_status').$type<'started' | 'paused' | 'finished' | 'abandoned'>(),
   watchCount: integer('watch_count').notNull(),
   rewatchCount: integer('rewatch_count').notNull(),
   unknownDateWatchCount: integer('unknown_date_watch_count').notNull().default(0),
   lastWatchedAt: timestamp('last_watched_at', { withTimezone: true }),
 }, (table) => [
   primaryKey({ columns: [table.profileId, table.mediaId] }),
+  check('interaction_state_rating_range', sql`${table.rating} IS NULL OR ${table.rating} BETWEEN 1 AND 10`),
+  check('interaction_state_finished_requires_rating', sql`${table.viewingStatus} IS DISTINCT FROM 'finished' OR ${table.rating} IS NOT NULL`),
 ]);
 
 export const recommendationSnapshots = pgTable('recommendation_snapshots', {
@@ -235,6 +240,78 @@ export const personalHistoryImports = pgTable('personal_history_imports', {
   check('personal_history_imports_decision', sql`${table.decision} IN ('reviewing', 'confirmed_unknown_dates', 'ratings_only')`),
 ]);
 
+export const ratingImportSnapshots = pgTable('rating_import_snapshots', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  provider: text('provider').notNull(),
+  sourceAccount: text('source_account').notNull().default('default'),
+  operationId: uuid('operation_id').notNull(),
+  importMode: text('import_mode').$type<'complete' | 'partial'>().notNull(),
+  exactMirrorLocalOnly: boolean('exact_mirror_local_only').notNull().default(false),
+  fileChecksum: text('file_checksum').notNull(),
+  sourceExportDate: date('source_export_date'),
+  validationStatus: text('validation_status').$type<'validated' | 'failed'>().notNull(),
+  reconciliationStatus: text('reconciliation_status')
+    .$type<'previewed' | 'applied' | 'failed' | 'cancelled'>().notNull(),
+  summary: jsonb('summary').$type<Record<string, number | string | boolean>>().notNull().default({}),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  appliedAt: timestamp('applied_at', { withTimezone: true }),
+}, (table) => [
+  unique('rating_import_snapshots_operation_key')
+    .on(table.profileId, table.provider, table.sourceAccount, table.operationId),
+  check('rating_import_snapshots_provider', sql`length(trim(${table.provider})) BETWEEN 1 AND 80`),
+  check('rating_import_snapshots_account', sql`length(trim(${table.sourceAccount})) BETWEEN 1 AND 160`),
+  check('rating_import_snapshots_mode', sql`${table.importMode} IN ('complete', 'partial')`),
+  check('rating_import_snapshots_checksum', sql`length(${table.fileChecksum}) = 64`),
+  check('rating_import_snapshots_validation', sql`${table.validationStatus} IN ('validated', 'failed')`),
+  check('rating_import_snapshots_status', sql`${table.reconciliationStatus} IN ('previewed', 'applied', 'failed', 'cancelled')`),
+  index('rating_import_snapshots_profile_source_time')
+    .on(table.profileId, table.provider, table.sourceAccount, table.createdAt),
+]);
+
+export const ratingImportSnapshotItems = pgTable('rating_import_snapshot_items', {
+  snapshotId: uuid('snapshot_id').notNull().references(() => ratingImportSnapshots.id, { onDelete: 'cascade' }),
+  canonicalTitleId: uuid('canonical_title_id').references(() => media.id, { onDelete: 'set null' }),
+  externalTitleId: text('external_title_id').notNull(),
+  importedRating: real('imported_rating').notNull(),
+  originalRatingDate: date('original_rating_date'),
+  sourceProvenance: jsonb('source_provenance').$type<Record<string, unknown>>().notNull().default({}),
+  identityStatus: text('identity_status').$type<'matched' | 'new' | 'conflict'>(),
+}, (table) => [
+  primaryKey({ columns: [table.snapshotId, table.externalTitleId] }),
+  check('rating_import_snapshot_items_rating', sql`${table.importedRating} BETWEEN 1 AND 10`),
+  check('rating_import_snapshot_items_external_id', sql`length(trim(${table.externalTitleId})) BETWEEN 1 AND 160`),
+  check('rating_import_snapshot_items_identity_status',
+    sql`${table.identityStatus} IS NULL OR ${table.identityStatus} IN ('matched', 'new', 'conflict')`),
+  index('rating_import_snapshot_items_canonical_title').on(table.canonicalTitleId, table.snapshotId),
+]);
+
+export const ratingImportSourceState = pgTable('rating_import_source_state', {
+  profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  provider: text('provider').notNull(),
+  sourceAccount: text('source_account').notNull().default('default'),
+  canonicalTitleId: uuid('canonical_title_id').notNull().references(() => media.id, { onDelete: 'cascade' }),
+  externalTitleId: text('external_title_id').notNull(),
+  personalRating: real('personal_rating').notNull(),
+  ratedAt: date('rated_at'),
+  sourceSnapshotId: uuid('source_snapshot_id').notNull()
+    .references(() => ratingImportSnapshots.id, { onDelete: 'cascade' }),
+  sourceHash: text('source_hash').notNull(),
+  sourceProvenance: jsonb('source_provenance').$type<Record<string, unknown>>().notNull().default({}),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.profileId, table.provider, table.sourceAccount, table.canonicalTitleId] }),
+  unique('rating_import_source_state_external_key')
+    .on(table.profileId, table.provider, table.sourceAccount, table.externalTitleId),
+  check('rating_import_source_state_provider', sql`length(trim(${table.provider})) BETWEEN 1 AND 80`),
+  check('rating_import_source_state_account', sql`length(trim(${table.sourceAccount})) BETWEEN 1 AND 160`),
+  check('rating_import_source_state_external_id', sql`length(trim(${table.externalTitleId})) BETWEEN 1 AND 160`),
+  check('rating_import_source_state_rating', sql`${table.personalRating} BETWEEN 1 AND 10`),
+  check('rating_import_source_state_hash', sql`length(${table.sourceHash}) = 64`),
+  index('rating_import_source_state_profile_source')
+    .on(table.profileId, table.provider, table.sourceAccount),
+]);
+
 export const personalRatingImports = pgTable('personal_rating_imports', {
   profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
   mediaId: uuid('media_id').references(() => media.id, { onDelete: 'set null' }),
@@ -244,6 +321,7 @@ export const personalRatingImports = pgTable('personal_rating_imports', {
   ratedAt: date('rated_at').notNull(),
   sourceRow: jsonb('source_row').$type<Record<string, string>>().notNull(),
   sourceHash: text('source_hash').notNull(),
+  sourceSnapshotId: uuid('source_snapshot_id').references(() => ratingImportSnapshots.id, { onDelete: 'set null' }),
   status: text('status').$type<'imported' | 'manual_rating_preserved' | 'identity_conflict'>().notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
@@ -254,6 +332,53 @@ export const personalRatingImports = pgTable('personal_rating_imports', {
   check('personal_rating_imports_external_id_not_empty', sql`length(trim(${table.externalId})) > 0`),
   check('personal_rating_imports_status', sql`${table.status} IN ('imported', 'manual_rating_preserved', 'identity_conflict')`),
   index('personal_rating_imports_profile_media').on(table.profileId, table.mediaId),
+]);
+
+export const personalRatingImportConflicts = pgTable('personal_rating_import_conflicts', {
+  profileId: uuid('profile_id').notNull(),
+  provider: text('provider').notNull(),
+  externalId: text('external_id').notNull(),
+  sourceHash: text('source_hash').notNull(),
+  personalRating: real('personal_rating').notNull(),
+  ratedAt: date('rated_at').notNull(),
+  sourceRow: jsonb('source_row').$type<Record<string, string>>().notNull(),
+  status: text('status').$type<'pending' | 'accepted' | 'kept_local'>().notNull().default('pending'),
+  detectedAt: timestamp('detected_at', { withTimezone: true }).notNull().defaultNow(),
+  resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+}, (table) => [
+  primaryKey({ columns: [table.profileId, table.provider, table.externalId, table.sourceHash] }),
+  foreignKey({
+    name: 'personal_rating_import_conflicts_import_fk',
+    columns: [table.profileId, table.provider, table.externalId],
+    foreignColumns: [personalRatingImports.profileId, personalRatingImports.provider, personalRatingImports.externalId],
+  }).onDelete('cascade'),
+  check('personal_rating_import_conflicts_rating_range', sql`${table.personalRating} BETWEEN 1 AND 10`),
+  check('personal_rating_import_conflicts_hash_length', sql`length(${table.sourceHash}) = 64`),
+  check('personal_rating_import_conflicts_status', sql`${table.status} IN ('pending', 'accepted', 'kept_local')`),
+  check('personal_rating_import_conflicts_resolution', sql`(${table.status} = 'pending') = (${table.resolvedAt} IS NULL)`),
+  index('personal_rating_import_conflicts_review').on(table.profileId, table.status, table.detectedAt),
+]);
+
+export const ratingSyncAcknowledgements = pgTable('rating_sync_acknowledgements', {
+  profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  mediaId: uuid('media_id').notNull().references(() => media.id, { onDelete: 'cascade' }),
+  destinationSource: text('destination_source').notNull(),
+  desiredRating: real('desired_rating'),
+  acknowledgedRatingRevision: integer('acknowledged_rating_revision').notNull(),
+  acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }).notNull().defaultNow(),
+  verificationStatus: text('verification_status')
+    .$type<'awaiting_verification' | 'verified' | 'discrepancy'>().notNull().default('awaiting_verification'),
+  verifiedSnapshotId: uuid('verified_snapshot_id').references(() => ratingImportSnapshots.id, { onDelete: 'set null' }),
+}, (table) => [
+  primaryKey({ columns: [table.profileId, table.mediaId, table.destinationSource] }),
+  check('rating_sync_acknowledgements_source', sql`length(trim(${table.destinationSource})) BETWEEN 1 AND 80`),
+  check('rating_sync_acknowledgements_rating',
+    sql`${table.desiredRating} IS NULL OR ${table.desiredRating} BETWEEN 1 AND 10`),
+  check('rating_sync_acknowledgements_revision', sql`${table.acknowledgedRatingRevision} >= 0`),
+  check('rating_sync_acknowledgements_status',
+    sql`${table.verificationStatus} IN ('awaiting_verification', 'verified', 'discrepancy')`),
+  index('rating_sync_acknowledgements_profile_source_status')
+    .on(table.profileId, table.destinationSource, table.verificationStatus),
 ]);
 
 export const personalHistoryConfirmationBatches = pgTable('personal_history_confirmation_batches', {
@@ -355,9 +480,23 @@ export const mediaProviderMetadata = pgTable('media_provider_metadata', {
   index('media_provider_metadata_due').on(table.provider, table.status, table.retryAfter),
 ]);
 
+export const collectionFolders = pgTable('collection_folders', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  position: integer('position').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique('collection_folders_profile_name').on(table.profileId, table.name),
+  check('collection_folders_name_length', sql`length(trim(${table.name})) BETWEEN 1 AND 80`),
+  check('collection_folders_position_nonnegative', sql`${table.position} >= 0`),
+  index('collection_folders_profile_position').on(table.profileId, table.position),
+]);
+
 export const collections = pgTable('collections', {
   id: uuid('id').primaryKey().defaultRandom(),
   profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  folderId: uuid('folder_id').references(() => collectionFolders.id, { onDelete: 'set null' }),
   name: text('name').notNull(),
   collectionType: text('collection_type').$type<'manual' | 'smart' | 'mix'>().notNull().default('manual'),
   smartPrompt: text('smart_prompt'),
@@ -370,6 +509,7 @@ export const collections = pgTable('collections', {
 }, (table) => [
   index('collections_profile').on(table.profileId),
   index('collections_profile_type').on(table.profileId, table.collectionType),
+  index('collections_profile_folder').on(table.profileId, table.folderId),
   check('collections_type', sql`${table.collectionType} IN ('manual', 'smart', 'mix')`),
   check('collections_refresh_policy', sql`${table.refreshPolicy} IN ('manual', 'daily', 'weekly')`),
   check('collections_smart_prompt_length', sql`${table.smartPrompt} IS NULL OR length(trim(${table.smartPrompt})) BETWEEN 1 AND 400`),
@@ -400,6 +540,18 @@ export const collectionItems = pgTable('collection_items', {
   mediaId: uuid('media_id').notNull().references(() => media.id),
   position: integer('position').notNull(),
 }, (table) => [primaryKey({ columns: [table.collectionId, table.mediaId] })]);
+
+export const personalTopTen = pgTable('personal_top_ten', {
+  profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  mediaId: uuid('media_id').notNull().references(() => media.id, { onDelete: 'cascade' }),
+  position: integer('position').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.profileId, table.mediaId] }),
+  unique('personal_top_ten_profile_position').on(table.profileId, table.position),
+  check('personal_top_ten_position_range', sql`${table.position} BETWEEN 1 AND 10`),
+  index('personal_top_ten_profile_position_idx').on(table.profileId, table.position),
+]);
 
 export const generatedCollectionExclusions = pgTable('generated_collection_exclusions', {
   collectionId: uuid('collection_id').notNull().references(() => collections.id, { onDelete: 'cascade' }),
@@ -453,6 +605,18 @@ export const profileBlends = pgTable('profile_blends', {
   check('profile_blends_distinct_profiles', sql`${table.profileAId} <> ${table.profileBId}`),
   index('profile_blends_profile_a_active').on(table.profileAId, table.revokedAt),
   index('profile_blends_profile_b_active').on(table.profileBId, table.revokedAt),
+]);
+
+export const movieNightVotes = pgTable('movie_night_votes', {
+  blendId: uuid('blend_id').notNull().references(() => profileBlends.id, { onDelete: 'cascade' }),
+  profileId: uuid('profile_id').notNull().references(() => profiles.id, { onDelete: 'cascade' }),
+  mediaId: uuid('media_id').notNull().references(() => media.id, { onDelete: 'cascade' }),
+  vote: text('vote').$type<'yes' | 'maybe' | 'veto'>().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.blendId, table.profileId, table.mediaId] }),
+  check('movie_night_votes_value', sql`${table.vote} IN ('yes', 'maybe', 'veto')`),
+  index('movie_night_votes_blend_media').on(table.blendId, table.mediaId),
 ]);
 
 

@@ -31,4 +31,10 @@ describe('automatic revisit eligibility', () => {
     expect(isAutomaticRevisitEligible({ notInterested: true }, false, now)).toBe(false);
     expect(isAutomaticRevisitEligible({ hidden: true }, false, now)).toBe(false);
   });
+
+  it('does not resurface watching, paused, or dropped series as automatic revisits', () => {
+    expect(isAutomaticRevisitEligible({ viewingStatus: 'started' }, false, now)).toBe(false);
+    expect(isAutomaticRevisitEligible({ viewingStatus: 'paused' }, false, now)).toBe(false);
+    expect(isAutomaticRevisitEligible({ viewingStatus: 'abandoned' }, false, now)).toBe(false);
+  });
 });

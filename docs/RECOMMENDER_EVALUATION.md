@@ -34,9 +34,9 @@ Hybrid without the diversity penalty reached **0.2186 NDCG@10**, while intra-lis
 
 ## Live profile discovery
 
-The app's current `personalMatches` path is not the benchmarked `hybrid-v1` model. It merges pgvector profile retrieval with structured catalog retrieval, applies the multi-interest taste score and explicit preferences, then performs collection / series-aware reranking. These components and the final relative score are surfaced to the user as explanations, not as calibrated probabilities.
+The app's current `personalMatches` path is not the benchmarked `hybrid-v1` model. It merges pgvector profile retrieval with structured catalog retrieval, applies `multi-interest-taste-v13-community-neutral-default` and explicit preferences, then performs collection / series-aware reranking. Evidence-based reasons are available on demand; the resulting relative score is not a calibrated probability. Community comparisons are shown for context, while the production ranking adjustment remains neutral because this holdout did not demonstrate a lift.
 
-The MovieLens numbers above describe only the offline benchmark and do not establish quality for this private, single-profile production path. No production ranking lift or rewatch calibration is claimed; that requires consented, time-separated outcomes and a fixed evaluation protocol.
+The MovieLens numbers above describe only the offline benchmark and do not establish quality for the single-profile production path. No production ranking lift or rewatch calibration is claimed; that requires consented, time-separated outcomes and a fixed evaluation protocol. No data from a personal profile is distributed by this report.
 
 Download and verify the official `ml-100k.zip` separately (observed SHA-256 `50d2a982c66986937beb9ffb3aa76efe955bf3d5c6b761f4e3a7cd717c6a3229`). Convert and run offline:
 

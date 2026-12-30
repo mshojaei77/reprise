@@ -12,7 +12,7 @@ import { Hero, metadata, Panel } from '@/components/cinema/ui';
 import { activeProfile } from '@/lib/local-session';
 import { collectionList } from '@/lib/cinema/personal';
 import { artwork, logoArtwork } from '@/lib/cinema/catalog';
-import { changeCollection } from '@/lib/cinema/actions';
+import { changeCollection, saveInteraction } from '@/lib/cinema/actions';
 import { interactionState } from '@/lib/db/schema';
 import { ArtworkSelector, type ArtworkChoice } from '@/components/cinema/artwork-selector';
 import { StreamingAvailability } from '@/components/cinema/streaming-availability';
@@ -23,6 +23,7 @@ import { titleFeatureFeedbackOptions } from '@/lib/cinema/feature-feedback';
 import { FilmDNA } from '@/components/cinema/filmdna';
 import { followedCreators } from '@/lib/cinema/creators';
 import { PanelResizeHandle } from '@/components/cinema/panel-resize-handle';
+import { SafeImage } from '@/components/cinema/safe-image';
 
 export const dynamic = 'force-dynamic';
 
@@ -60,9 +61,15 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
   if (!row) notFound();
   const title = { ...row.title, posterUrl: row.posterUrl, backdropUrl: row.backdropUrl, omdbPosterUrl: row.omdbPosterUrl,
     fanartPosterUrl: row.fanartPosterUrl, fanartBackdropUrl: row.fanartBackdropUrl };
+  const trackable = title.kind === 'movie' || title.kind === 'series';
 
-  const children = await db.select({ id: media.id, title: media.title, ordinal: media.ordinal })
-    .from(media).where(eq(media.parentId, id)).orderBy(asc(media.ordinal));
+  const children = await db.select({ id: media.id, title: media.title, ordinal: media.ordinal,
+    kind: media.kind,
+    posterUrl: sql<string | null>`${mediaProviderMetadata.payload}->>'posterUrl'`,
+  }).from(media).leftJoin(mediaProviderMetadata, and(
+    eq(mediaProviderMetadata.mediaId, media.id),
+    eq(mediaProviderMetadata.provider, 'tmdb'),
+  )).where(eq(media.parentId, id)).orderBy(asc(media.ordinal), media.id);
   const profile = await activeProfile();
   const [state] = profile ? await db.select().from(interactionState).where(and(
     eq(interactionState.profileId, profile), eq(interactionState.mediaId, id))) : [];
@@ -164,7 +171,7 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
   const [follows, lists] = profile ? await Promise.all([followedCreators(profile), collectionList(profile)]) : [[], []];
 
   return (
-    <main className="cinema-page">
+    <main className="cinema-page title-screen">
       <nav aria-label="Title navigation" className="cinema-row">
         <Link href="/discover" className="cinema-text-link">Discover</Link>
         {title.parentId && <Link href={`/catalog/${title.parentId}`} prefetch={false} className="cinema-text-link">Parent title</Link>}
@@ -174,16 +181,29 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
         posterFallbackSources={posterFallbacks}
         backdropFallbackSources={backdropFallbacks} featured>
         <p>{metadata(title)}</p>{title.overview && <p>{title.overview}</p>}
-        {profile ? <div className="cinema-row">
+        <div className="title-scores">
+          {imdbRating != null && <span><strong>{imdbRating}</strong> IMDb community</span>}
+          {state?.rating != null && <span><strong>{state.rating}</strong> Your rating</span>}
+        </div>
+        {profile && trackable ? <div className="cinema-row">
           <Link className="cinema-button primary" href={`/quick-add?title=${id}`} prefetch={false}><FiPlus /> Log activity</Link>
-          <CardActions compact id={id} title={title.title} context="library" watched={Boolean(state?.watchCount)}
+          {title.kind === 'series' && state?.viewingStatus === 'paused' && <ActionForm action={saveInteraction}
+            label="Resume watching" primary>
+            <input type="hidden" name="mediaId" value={id} />
+            <input type="hidden" name="viewing" value="started" />
+            <input type="hidden" name="feedback" value="off" />
+          </ActionForm>}
+          <CardActions compact id={id} title={title.title} kind={title.kind} context="library" watched={Boolean(state?.watchCount)}
             saved={Boolean(state?.watchlisted)} revisit={Boolean(state?.wantsToRewatch)} rating={state?.rating}
+            ratingUpdatedAt={state?.ratingUpdatedAt} viewingStatus={state?.viewingStatus}
             tasteExcluded={state?.tasteExcluded} snoozedUntil={state?.snoozedUntil}
             featureOptions={titleFeatureFeedbackOptions(title)} />
-        </div> : <Link className="cinema-button primary" href="/profile" prefetch={false}>Sign in to track this title</Link>}
+        </div> : profile ? <p className="cinema-meta">Track the movie or series as a whole; season and episode records are for catalog details.</p>
+          : trackable ? <Link className="cinema-button primary" href="/profile" prefetch={false}>Sign in to track this title</Link>
+            : <p className="cinema-meta">Sign in to track a movie or series.</p>}
       </Hero>
       <div className="cinema-split"><div className="cinema-stack">
-        {profile && <Panel title="Your activity"><Tracking mediaId={title.id} /></Panel>}
+        {profile && trackable && <Panel title="Your activity"><Tracking mediaId={title.id} /></Panel>}
         <div id="similar"><SemanticNeighbors mediaId={title.id} /></div>
       </div>
       <aside className="cinema-stack title-inspector">
@@ -242,7 +262,11 @@ export default async function LocalTitle({ params }: { params: Promise<{ id: str
           <ol className="space-y-2">
             {children.map((child) => (
               <li key={child.id}>
-                <Link href={`/catalog/${child.id}`} prefetch={false} className="underline">{child.ordinal}. {child.title}</Link>
+                <Link href={`/catalog/${child.id}`} prefetch={false} className="underline">
+                  {child.posterUrl && <SafeImage src={child.posterUrl} alt="" width={128} height={72}
+                    mediaId={child.id} assetType={child.kind === 'episode' ? 'episode' : 'poster'} />}
+                  {child.ordinal === null ? '' : `${child.ordinal}. `}{child.title}
+                </Link>
               </li>
             ))}
           </ol>

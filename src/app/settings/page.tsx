@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import Image from 'next/image';
 import { Suspense } from 'react';
 import type { ReactNode } from 'react';
 import { cacheStats, configureCache } from '@/lib/media/demand-cache';
@@ -43,60 +44,63 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const density = (await cookies()).get('reprise_density')?.value ?? 'comfortable';
   const recommender = Boolean(process.env.RECOMMENDER_URL && process.env.RECOMMENDER_API_TOKEN);
   const assets = process.env.REPRISE_ASSET_DIR;
-  return <main className="cinema-page">
+  return <main className="cinema-page settings-screen">
     <header className="page-heading"><h1>Settings</h1><p>Customize your Watchify experience.</p></header>
-    <nav className="settings-category-grid" aria-label="Settings categories">
-      <SettingsCategory href="/profile" icon={<FiUser />} title="Profile" description="Manage your local account and active session." />
-      <SettingsCategory href="#appearance" icon={<FiMonitor />} title="Appearance" description="Choose display density and interface preferences." />
-      <SettingsCategory href="/taste?edit=1" icon={<FiSliders />} title="Personalization" description="Shape discovery, preferences, and your Home experience." />
-      <SettingsCategory href="#library-imports" icon={<FiArchive />} title="Library and imports" description="Review imported history and manage your archive." />
-      <SettingsCategory href="#integrations" icon={<FiLink />} title="Integrations" description="Check real provider status and usage policies." />
-      {assets && <SettingsCategory href="#artwork-cache" icon={<FiImage />} title="Artwork cache" description="Manage downloaded posters, backdrops, and creator images." />}
-      <SettingsCategory href="#privacy" icon={<FiShield />} title="Privacy and data" description="Export a private copy of your Watchify archive." />
-      <SettingsCategory href="#advanced" icon={<FiMoreHorizontal />} title="Advanced" description="Installation diagnostics and operator tools." />
-    </nav>
-    <div className="settings-detail-grid">
-      {assets && <div id="artwork-cache"><Suspense fallback={null}><ArtworkCacheSettings /></Suspense></div>}
-      <Panel title="Profile">
-        <p>Manage the local account currently open in this browser.</p>
-        <Link className="cinema-button" href="/profile"><FiUser /> Manage profile</Link>
-      </Panel>
-      <div id="appearance"><Panel title="Appearance">
+    <div className="settings-dashboard" role="region" aria-label="Settings">
+      <SettingsTile icon={<FiUser />} title="Profile" description="Manage the local account and active session.">
+        <Link className="cinema-button" href="/profile">Manage profile</Link>
+      </SettingsTile>
+      <SettingsTile id="appearance" icon={<FiMonitor />} title="Appearance" description="Choose display density and interface preferences.">
         <ActionForm action={saveAppearance} label="Save appearance">
           <label>Display density<select name="density" defaultValue={density}><option value="comfortable">Comfortable</option>
             <option value="compact">Compact</option></select></label>
-        </ActionForm></Panel></div>
-      <div id="privacy"><Panel title="Privacy and data"><p>Download a private copy of your ratings, viewing history, and preferences.</p>
-        <a className="cinema-button" href="/api/profile/export"><FiDownload /> Export my profile</a></Panel></div>
-      <div id="library-imports"><Panel title="Library and imports">
-        <p>Confirm which films and series you remember watching.</p>
+        </ActionForm>
+      </SettingsTile>
+      <SettingsTile icon={<FiSliders />} title="Personalization" description="Shape discovery, preferences, and your Home experience.">
+        <Link className="cinema-button primary" href="/taste?edit=1">Shape your taste</Link>
+        <Link className="cinema-text-link" href="/taste">View Cinema DNA</Link>
+      </SettingsTile>
+      <SettingsTile id="library-imports" icon={<FiArchive />} title="Library and imports" description="Manage saved titles, ratings, and imports.">
         <Link className="cinema-button" href="/library">Open Library</Link>
-        <Link className="cinema-button primary" href="/quick-add?mode=history"><FiClock /> Review title by title</Link>
+        <Link className="cinema-button" href="/library?view=imdb-sync">IMDb Sync</Link>
+        <Link className="cinema-button primary" href="/quick-add?mode=history"><FiClock /> Review history</Link>
         <Link className="cinema-text-link" href="/settings?section=history-import">Manage import decisions</Link>
-      </Panel></div>
+      </SettingsTile>
+      <SettingsTile id="integrations" icon={<FiLink />} title="Integrations" description="Provider status, usage policies, and artwork recovery.">
+        {section === 'integrations' ? <Suspense fallback={<p role="status">Checking providers…</p>}><ProviderDiagnostics /></Suspense> :
+          <Link className="cinema-button" href="/settings?section=integrations#integrations">Open integrations</Link>}
+      </SettingsTile>
+      {assets && <SettingsTile id="artwork-cache" icon={<FiImage />} title="Artwork cache" description="Manage artwork storage and background prefetch.">
+        <Suspense fallback={<p role="status">Reading cache usage…</p>}><ArtworkCacheSettings /></Suspense>
+      </SettingsTile>}
+      <SettingsTile id="privacy" icon={<FiShield />} title="Privacy and data" description="Keep a private copy of your Watchify archive.">
+        <p>Export ratings, viewing history, import decisions, collections, and taste preferences.</p>
+        <a className="cinema-button" href="/api/profile/export"><FiDownload /> Export my profile</a>
+      </SettingsTile>
+      <SettingsTile id="advanced" icon={<FiMoreHorizontal />} title="Advanced" description="Installation diagnostics and operator tools.">
+        {section === 'advanced' ? <Suspense fallback={<p role="status">Loading diagnostics…</p>}><InstallationTools assets={assets} recommender={recommender} /></Suspense> :
+          <Link className="cinema-button" href="/settings?section=advanced#advanced">Open advanced settings</Link>}
+      </SettingsTile>
     </div>
     {section === 'history-import' && <HistoryImportSection profile={profile} params={params} />}
-    <details className="cinema-panel" id="integrations" open={section === 'integrations'}>
-      <summary>Provider integrations</summary>
-      <Suspense fallback={null}><ProviderDiagnostics /></Suspense>
-    </details>
-    <details className="cinema-panel" id="advanced"><summary>Advanced · installation and import tools</summary>
-      <Suspense fallback={null}><InstallationTools assets={assets} recommender={recommender} /></Suspense>
-    </details>
   </main>;
 }
 
-function SettingsCategory({ href, icon, title, description }: { href: string; icon: ReactNode; title: string; description: string }) {
-  return <Link className="settings-category" href={href}>
-    <span className="settings-category-icon" aria-hidden="true">{icon}</span>
-    <span className="settings-category-copy"><strong>{title}</strong><small>{description}</small></span>
-    <span className="settings-category-chevron" aria-hidden="true">›</span>
-  </Link>;
+function SettingsTile({ id, icon, title, description, children }: {
+  id?: string; icon: ReactNode; title: string; description: string; children: ReactNode;
+}) {
+  return <section className="settings-tile cinema-panel" id={id}>
+    <header className="settings-tile-heading">
+      <span className="settings-category-icon" aria-hidden="true">{icon}</span>
+      <div><h2>{title}</h2><p>{description}</p></div>
+    </header>
+    <div className="settings-tile-body">{children}</div>
+  </section>;
 }
 
 async function ArtworkCacheSettings() {
   const cache = await cacheStats();
-  return <Panel title="Artwork Cache">
+  return <>
         <p>{(cache.usage/1048576).toFixed(1)} / {cache.limit/1048576} MiB · {cache.files.toLocaleString()} indexed files</p>
         {cache.readOnly && <p>The web delivery cache is read-only; persistent artwork is managed by the background worker.</p>}
         <meter min="0" max={cache.limit} value={cache.usage} aria-label="Storage used"/>
@@ -115,7 +119,7 @@ async function ArtworkCacheSettings() {
         <details><summary>Advanced diagnostics</summary><p>{cache.upstream} provider requests · {cache.joined} shared · {cache.failures} failures · {cache.evictions} evictions</p>
           <p>Last recovery {cache.lastRecovery ? new Date(cache.lastRecovery).toISOString() : 'No recovery recorded'}</p>
           {Object.entries(cache.hosts).map(([name,value])=><p key={name}>{name} · {value.errors ? 'Retrying' : 'Connected'}</p>)}</details>
-      </Panel>;
+  </>;
 }
 
 async function ProviderDiagnostics() {
@@ -166,6 +170,7 @@ async function InstallationTools({ assets, recommender }: { assets?: string; rec
       <Panel title="Local recommender"><p>{recommender ? 'A local service endpoint is configured.' : 'No recommender endpoint is configured.'}</p>
         <p>Semantic search needs an indexed catalog and the pinned local MiniLM encoder. Rewatch ranking uses its separate viewing-history heuristic.</p></Panel>
       <Panel title="Artwork and data credits">
+        <Image src="/images/tmdb-logo.svg" alt="The Movie Database (TMDB) logo" width={93} height={67} unoptimized />
         <p>This product uses the TMDB API but is not endorsed or certified by TMDB. TMDB metadata and artwork are provided by <a href="https://www.themoviedb.org/" rel="noreferrer">The Movie Database</a>.</p>
         <p>OMDb poster images are attributed to <a href="https://www.omdbapi.com/" rel="noreferrer">OMDb</a> and its contributors under CC BY-NC 4.0.</p>
         <p>OMDb poster downloads use the standard metadata API and remain subject to its daily request limit.</p>

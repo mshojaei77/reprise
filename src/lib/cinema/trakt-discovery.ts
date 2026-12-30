@@ -4,6 +4,8 @@ import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
 import { interactionState, media, mediaIdentifiers, mediaProviderMetadata } from '@/lib/db/schema';
 import { titlesById } from './catalog';
+import { HIGH_RATED_THRESHOLD } from './rating-rules';
+import { positiveRatingWeight } from './taste-model';
 
 type RelatedRecord = {
   tmdbId: number;
@@ -43,7 +45,7 @@ export async function traktRelatedPicks(profile?: string) {
       eq(interactionState.notInterested, false),
       inArray(media.kind, ['movie', 'series']),
       or(eq(interactionState.favorite, true), eq(interactionState.liked, true),
-        eq(interactionState.wouldRecommend, true), sql`${interactionState.rating} >= 8`),
+        eq(interactionState.wouldRecommend, true), sql`${interactionState.rating} > ${HIGH_RATED_THRESHOLD}`),
     ))
     .orderBy(desc(interactionState.favorite), desc(interactionState.rating), desc(interactionState.liked), asc(media.title))
     .limit(12);
@@ -52,7 +54,8 @@ export async function traktRelatedPicks(profile?: string) {
   for (const seed of seeds) {
     const payload = seed.payload as Record<string, unknown>;
     if (payload.source !== 'trakt-related' || !Array.isArray(payload.related)) continue;
-    const weight = seed.favorite ? 1.15 : seed.liked ? 1.05 : seed.wouldRecommend ? 1 : 0.7 + Math.max(0, Number(seed.rating ?? 7) - 7) * 0.1;
+    const weight = seed.favorite ? 1.15 : seed.liked ? 1.05 : seed.wouldRecommend ? 1
+      : positiveRatingWeight(seed.rating ?? 0);
     payload.related.slice(0, 20).forEach((value, index) => {
       if (!value || typeof value !== 'object') return;
       const related = value as Partial<RelatedRecord>;

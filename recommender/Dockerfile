@@ -7,7 +7,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never uv sync --locked --no-dev --group ml
 
 FROM python:3.12-slim AS runtime
-LABEL org.opencontainers.image.source="https://github.com/mshojaei77/reprise"
+LABEL org.opencontainers.image.source="https://github.com/mshojaei77/watchify"
 WORKDIR /app
 COPY --from=build /app/.venv .venv
 COPY __init__.py api.py scoring.py taste.py hybrid.py ./recommender/

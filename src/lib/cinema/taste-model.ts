@@ -1,6 +1,14 @@
 import { classifyStoryFeatures } from './story-themes';
+import {
+  HIGH_RATED_THRESHOLD, isHighRated, isValidPersonalRating,
+  positiveRatingWeight as sharedPositiveRatingWeight,
+} from './rating-rules';
+import {
+  buildCommunityRelativeProfile, DEFAULT_COMMUNITY_RELATIVE_ADJUSTMENT,
+  MAX_COMMUNITY_RELATIVE_ADJUSTMENT, type CommunityRatingObservation, type CommunityRelativeProfile,
+} from './community-relative';
 
-export const TASTE_PROFILE_VERSION = 'multi-interest-taste-v10-user-exclusions';
+export const TASTE_PROFILE_VERSION = 'multi-interest-taste-v13-community-neutral-default';
 export const POSITIVE_RATING_ALPHA = 0.1;
 export const DEFAULT_SPECIFICITY_DAMPING = 0.5;
 export const DEFAULT_COMPLEMENTARY_PROVIDER_WEIGHT = 0.4;
@@ -72,6 +80,7 @@ export type TasteEvidence = {
   parentSeriesId?: string | null;
   collectionId?: string | null;
   groupId?: string | null;
+  communityRatings?: readonly CommunityRatingObservation[];
   featureSources?: MediaFeatureSources;
   featureAssignments?: readonly FeatureAssignmentInput[];
 };
@@ -126,6 +135,16 @@ export type FeatureEvidence = TasteFeature & {
   conflictingMediaIds: string[];
   supportingTitles: string[];
   conflictingTitles: string[];
+  communityDistinctiveness: number;
+  communityRelativeAffinity: number;
+  communityComparedTitleCount: number;
+  communityHighRatedIndependentTitleCount: number;
+  communityConfidence: number;
+  communitySources: string[];
+  communitySupportingMediaIds: string[];
+  communityContrastingMediaIds: string[];
+  communitySupportingTitles: string[];
+  communityContrastingTitles: string[];
 };
 
 export type TasteProfile = {
@@ -140,6 +159,7 @@ export type TasteProfile = {
   positiveInterests: FeatureEvidence[];
   negativeInterests: FeatureEvidence[];
   combinations: FeatureEvidence[];
+  communityRelative: CommunityRelativeProfile;
 };
 
 export type TasteCandidate = Pick<
@@ -160,13 +180,15 @@ export type TasteCandidateScore = {
   preferenceMatches: string[];
   matchingInterests: string[];
   reasons: string[];
+  communityAdjustment: number;
+  communitySignal: number;
+  communityFeatures: string[];
 };
 
 const priorStrength = 0.5;
 const breadthSaturation = 12;
 const placeholderFeatures = new Set(['', 'n/a', 'na', 'unknown', 'not available', 'undefined', 'null']);
-const validRatings = (rating: number | null): rating is number =>
-  rating !== null && Number.isFinite(rating) && rating >= 1 && rating <= 10;
+const validRatings = (rating: number | null): rating is number => isValidPersonalRating(rating);
 
 function normalized(value: string) {
   return value.trim().replace(/\s+/g, ' ');
@@ -350,10 +372,7 @@ function featureSourceConfidence(feature: TasteFeature, complementaryProviderWei
 }
 
 export function positiveRatingWeight(rating: number, alpha = POSITIVE_RATING_ALPHA) {
-  if (!Number.isFinite(alpha) || alpha < 0 || alpha > 0.2) {
-    throw new RangeError('Positive rating alpha must be between 0 and 0.2.');
-  }
-  return rating >= 8 && rating <= 10 ? 1 + alpha * (rating - 8) : 0;
+  return sharedPositiveRatingWeight(rating, alpha);
 }
 
 export function buildTasteProfile(
@@ -362,6 +381,7 @@ export function buildTasteProfile(
   ratingAlpha = POSITIVE_RATING_ALPHA,
   specificityDamping = DEFAULT_SPECIFICITY_DAMPING,
   complementaryProviderWeight = DEFAULT_COMPLEMENTARY_PROVIDER_WEIGHT,
+  communityRelativeAdjustment = DEFAULT_COMMUNITY_RELATIVE_ADJUSTMENT,
 ): TasteProfile {
   if (!Number.isFinite(prior) || prior < 0) throw new RangeError('Taste prior must be nonnegative.');
   if (!Number.isFinite(specificityDamping) || specificityDamping < 0 || specificityDamping > 1) {
@@ -370,18 +390,32 @@ export function buildTasteProfile(
   if (!Number.isFinite(complementaryProviderWeight) || complementaryProviderWeight < 0 || complementaryProviderWeight > 1) {
     throw new RangeError('Complementary provider weight must be between 0 and 1.');
   }
+  if (!Number.isFinite(communityRelativeAdjustment) || communityRelativeAdjustment < 0 ||
+      communityRelativeAdjustment > MAX_COMMUNITY_RELATIVE_ADJUSTMENT) {
+    throw new RangeError('Community-relative adjustment must be between 0 and 0.20.');
+  }
   positiveRatingWeight(8, ratingAlpha);
   const unique = [...new Map(evidence.map(item => [item.mediaId, item])).values()];
   const groupCounts = new Map<string, number>();
   for (const item of unique) groupCounts.set(groupKey(item), (groupCounts.get(groupKey(item)) ?? 0) + 1);
   const weights = new Map(unique.map(item => [item.mediaId, 1 / Math.sqrt(groupCounts.get(groupKey(item)) ?? 1)]));
   const rated = unique.filter((item): item is RatedEvidence => validRatings(item.rating));
+  const communityRelative = buildCommunityRelativeProfile(unique.map(item => ({
+    mediaId: item.mediaId,
+    title: item.title,
+    personalRating: item.rating,
+    mediaFormat: item.kind === 'movie' || item.kind === 'series' ? item.kind : null,
+    groupId: groupKey(item),
+    featureKeys: titleFeatures(item).map(featureKey),
+    observations: item.communityRatings ?? [],
+  })), communityRelativeAdjustment);
+  const communityByFeature = new Map(communityRelative.features.map(item => [item.featureKey, item]));
   const effectiveRatedSupport = rated.reduce((sum, item) => sum + (weights.get(item.mediaId) ?? 1), 0);
   const baseline = effectiveRatedSupport
     ? rated.reduce((sum, item) => sum + item.rating * (weights.get(item.mediaId) ?? 1), 0) / effectiveRatedSupport
     : null;
   const baselinePositiveRate = effectiveRatedSupport
-    ? rated.reduce((sum, item) => sum + (item.rating >= 8 ? weights.get(item.mediaId) ?? 1 : 0), 0) / effectiveRatedSupport
+    ? rated.reduce((sum, item) => sum + (isHighRated(item.rating) ? weights.get(item.mediaId) ?? 1 : 0), 0) / effectiveRatedSupport
     : 0;
   const buckets = new Map<string, {
     feature: TasteFeature;
@@ -402,13 +436,14 @@ export function buildTasteProfile(
     const ratedItems = items.filter((entry): entry is RatedFeatureEvidence => validRatings(entry.item.rating));
     const totalWeight = items.reduce((sum, entry) => sum + entry.weight, 0);
     const ratedWeight = ratedItems.reduce((sum, entry) => sum + entry.weight, 0);
-    const strongPositive = ratedItems.filter(({ item }) => item.rating >= 8);
+    const strongPositive = ratedItems.filter(({ item }) => isHighRated(item.rating));
     const negativeRatings = ratedItems.filter(({ item }) => item.rating <= 4);
     const explicitPositive = items.filter(({ item }) => item.favorite || item.liked || item.wouldRecommend);
     const explicitNegative = items.filter(({ item }) => item.notInterested);
     const positive = strongPositive;
     const negative = negativeRatings;
-    const neutral = items.filter(({ item }) => validRatings(item.rating) && item.rating >= 5 && item.rating <= 7);
+    const neutral = items.filter(({ item }) => validRatings(item.rating) &&
+      item.rating > 4 && item.rating <= HIGH_RATED_THRESHOLD);
     const average = ratedWeight
       ? ratedItems.reduce((sum, entry) => sum + entry.item.rating! * entry.weight, 0) / ratedWeight
       : null;
@@ -435,6 +470,7 @@ export function buildTasteProfile(
     const sourceConfidence = totalWeight
       ? items.reduce((sum, entry) => sum + entry.weight * entry.sourceConfidence, 0) / totalWeight
       : 0;
+    const community = communityByFeature.get(featureKey(feature));
     const specificityWeight = 1 - specificityDamping * (1 - featureSpecificity);
     const positiveBreadth = clamp(Math.log1p(effectivePositiveSupport) / Math.log1p(breadthSaturation), 0, 1);
     const negativeBreadth = clamp(Math.log1p(effectiveNegativeSupport) / Math.log1p(breadthSaturation), 0, 1);
@@ -492,6 +528,16 @@ export function buildTasteProfile(
       supportingTitles: representatives.map(entry => entry.item.title ?? entry.item.mediaId),
       conflictingTitles: negative.slice().sort((a, b) => (a.item.rating ?? 11) - (b.item.rating ?? 11))
         .slice(0, 5).map(entry => entry.item.title ?? entry.item.mediaId),
+      communityDistinctiveness: community?.communityDistinctiveness ?? 0,
+      communityRelativeAffinity: community?.communityRelativeAffinity ?? 0,
+      communityComparedTitleCount: community?.comparedTitleCount ?? 0,
+      communityHighRatedIndependentTitleCount: community?.highRatedIndependentTitleCount ?? 0,
+      communityConfidence: community?.confidence ?? 0,
+      communitySources: community?.sources ?? [],
+      communitySupportingMediaIds: community?.supportingMediaIds ?? [],
+      communityContrastingMediaIds: community?.contrastingMediaIds ?? [],
+      communitySupportingTitles: community?.supportingTitles ?? [],
+      communityContrastingTitles: community?.contrastingTitles ?? [],
     };
   }).sort((a, b) => b.positiveStrength - a.positiveStrength || b.effectivePositiveSupport - a.effectivePositiveSupport ||
     a.dimension.localeCompare(b.dimension) || a.value.localeCompare(b.value));
@@ -510,6 +556,7 @@ export function buildTasteProfile(
     positiveInterests,
     negativeInterests,
     combinations: features.filter(item => item.dimension === 'combination'),
+    communityRelative,
   };
 }
 
@@ -575,6 +622,19 @@ export function scoreTasteCandidate(
   const uniquePositive = [...new Set(positiveFeatures)];
   const uniqueNegative = [...new Set(negativeFeatures)];
   const uniqueMatches = [...new Set(matchingInterests)];
+  const excludedFeatures = new Set(excludedBy);
+  const communityMatches = matched.flatMap(({ feature }) => {
+    const key = `${feature.dimension}:${feature.value}`;
+    if (excludedFeatures.has(key) || feature.communityHighRatedIndependentTitleCount < 2 || feature.communityConfidence <= 0) return [];
+    return [{ key, value: feature.communityDistinctiveness, confidence: feature.communityConfidence }];
+  });
+  const communityWeight = communityMatches.reduce((sum, item) => sum + item.confidence, 0);
+  const communitySignal = communityWeight
+    ? clamp(communityMatches.reduce((sum, item) => sum + item.value * item.confidence, 0) / communityWeight, -1, 1)
+    : 0;
+  const communityAdjustment = clamp(communitySignal * profile.communityRelative.maximumAdjustment,
+    -profile.communityRelative.maximumAdjustment, profile.communityRelative.maximumAdjustment);
+  const communityFeatures = communityMatches.filter(item => Math.abs(item.value) >= 0.15).map(item => item.key);
   const storyInterests = (key: string) => {
     const dimension = key.split(':', 1)[0];
     return ['genre', 'subgenre', 'theme', 'combination', 'creator', 'writer', 'studio', 'network', 'country',
@@ -600,9 +660,13 @@ export function scoreTasteCandidate(
     else reasons.push(`For your interest in ${visiblePositive.slice(0, 2).map(item => item.split(':').slice(1).join(':')).join(' and ')}`);
   }
   if (visibleNegative.length) reasons.push(`Conflicts with repeated low-rated evidence: ${visibleNegative[0].split(':').slice(1).join(':')}`);
+  if (profile.communityRelative.maximumAdjustment > 0) {
+    if (communitySignal >= 0.2) reasons.push('Your ratings stand out above public scores for this interest');
+    else if (communitySignal <= -0.2) reasons.push('Public ratings are stronger than your past ratings for this interest');
+  }
 
   return {
-    score: positive + explicit - 0.55 * negative,
+    score: positive + explicit - 0.55 * negative + communityAdjustment,
     positive: Math.round(positive * 1000) / 1000,
     negative: Math.round(negative * 1000) / 1000,
     explicit: Math.round(explicit * 1000) / 1000,
@@ -613,5 +677,8 @@ export function scoreTasteCandidate(
     preferenceMatches: [...new Set(preferenceMatches)],
     matchingInterests: uniqueMatches,
     reasons,
+    communityAdjustment: Math.round(communityAdjustment * 1000) / 1000,
+    communitySignal: Math.round(communitySignal * 1000) / 1000,
+    communityFeatures,
   };
 }

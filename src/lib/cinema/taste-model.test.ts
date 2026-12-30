@@ -13,13 +13,12 @@ function rated(mediaId: string, rating: number, genres: string[], extra: Partial
 }
 
 describe('multi-interest taste model', () => {
-  it('treats 8, 9 and 10 as strong positive evidence with small configurable increments', () => {
-    expect([8, 9, 10].map(rating => positiveRatingWeight(rating))).toEqual([1, 1.1, 1.2]);
-    expect(positiveRatingWeight(7)).toBe(0);
-    for (const alpha of [0, 0.05, 0.1, 0.15, 0.2]) {
-      expect(positiveRatingWeight(8, alpha)).toBe(1);
-      expect(positiveRatingWeight(10, alpha)).toBeCloseTo(1 + 2 * alpha);
-    }
+  it('uses the strict 6.9 threshold and the approved 7–10 rating weights', () => {
+    expect(positiveRatingWeight(6.9)).toBe(0);
+    expect(positiveRatingWeight(6.91)).toBe(1);
+    expect(positiveRatingWeight(7)).toBe(1);
+    expect(positiveRatingWeight(7.5)).toBeCloseTo(1.05, 12);
+    expect([8, 9, 10].map(rating => positiveRatingWeight(rating))).toEqual([1.1, 1.2, 1.3]);
   });
 
   it('prioritizes many independent 8/10 ratings over one isolated 10/10', () => {
@@ -33,10 +32,10 @@ describe('multi-interest taste model', () => {
     expect(adventure.positiveCount).toBe(20);
     expect(adventure.independentPositiveTitleCount).toBe(20);
     expect(adventure.independentPositiveSupport).toBe(20);
-    expect(adventure.weightedPositiveSupport).toBe(20);
+    expect(adventure.weightedPositiveSupport).toBe(22);
     expect(crime.positiveCount).toBe(1);
     expect(crime.independentPositiveTitleCount).toBe(1);
-    expect(crime.weightedPositiveSupport).toBe(1.2);
+    expect(crime.weightedPositiveSupport).toBe(1.3);
     expect(adventure.positiveStrength).toBeGreaterThan(crime.positiveStrength);
     expect(profile.positiveInterests.some(item => item.dimension === 'genre' && item.value === 'Crime')).toBe(false);
   });
@@ -55,10 +54,10 @@ describe('multi-interest taste model', () => {
     const profile = buildTasteProfile([
       rated('broad-1', 9, ['Drama'], { themes: ['Revenge'] }),
       rated('broad-2', 8, ['Drama'], { themes: ['Revenge'] }),
-      rated('broad-3', 7, ['Drama']),
+      rated('broad-3', 6.9, ['Drama']),
       rated('broad-4', 3, ['Drama']),
       rated('other-1', 8, ['Comedy']),
-      rated('other-2', 7, ['Comedy']),
+      rated('other-2', 6.9, ['Comedy']),
     ]);
     const drama = profile.features.find(item => item.dimension === 'genre' && item.value === 'Drama')!;
     const revenge = profile.features.find(item => item.dimension === 'theme' && item.value === 'Revenge')!;
@@ -106,9 +105,9 @@ describe('multi-interest taste model', () => {
       rated('adventure-1', 10, ['Adventure']),
       rated('adventure-2', 9, ['Adventure']),
       rated('adventure-3', 2, ['Adventure']),
-      rated('drama-1', 7, ['Drama']),
-      rated('drama-2', 7, ['Drama']),
-      rated('drama-3', 7, ['Drama']),
+      rated('drama-1', 6.9, ['Drama']),
+      rated('drama-2', 6.9, ['Drama']),
+      rated('drama-3', 6.9, ['Drama']),
     ]);
     const adventure = profile.features.find(item => item.dimension === 'genre' && item.value === 'Adventure');
     const drama = profile.features.find(item => item.dimension === 'genre' && item.value === 'Drama');

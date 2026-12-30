@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a reproducible Watchify issue without sharing private data.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not include `.env` values, provider keys, database dumps, account details, personal rating exports, or screenshots of a real profile."
+  - type: input
+    id: version
+    attributes:
+      label: Watchify revision or release
+      placeholder: main commit SHA or release tag
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Use synthetic titles or describe the issue without exposing a private library.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Install or upgrade
+        - Home or Discover
+        - Library or Watchlist
+        - IMDb import or sync
+        - Artwork
+        - Recommendation quality
+        - Other

@@ -1,12 +1,15 @@
 import {
   buildTasteProfile,
   classifyCinematicFeatures,
+  positiveRatingWeight,
   scoreTasteCandidate,
   DEFAULT_SPECIFICITY_DAMPING,
   DEFAULT_COMPLEMENTARY_PROVIDER_WEIGHT,
+  POSITIVE_RATING_ALPHA,
   type TasteCandidate,
   type TasteEvidence,
 } from './taste-model';
+import { HIGH_RATED_THRESHOLD, isHighRated, isValidPersonalRating } from './rating-rules';
 
 export type DatedTasteEvidence = TasteEvidence & { ratedAt: string | Date };
 export type RankingMetrics = {
@@ -22,6 +25,8 @@ export type RankingMetrics = {
   intraListDiversityAt10: number | null;
   franchiseConcentrationAt10: number | null;
 };
+
+export type CommunityAdjustmentEvaluation = { adjustment: number; metrics: RankingMetrics };
 
 function timestamp(value: string | Date) {
   const result = value instanceof Date ? value : new Date(value);
@@ -75,13 +80,13 @@ function legacyRatingIntensityScores(training: readonly TasteEvidence[], candida
   const groupCounts = new Map<string, number>();
   for (const item of training) groupCounts.set(independentGroup(item), (groupCounts.get(independentGroup(item)) ?? 0) + 1);
   const weights = new Map(training.map(item => [item.mediaId, 1 / Math.sqrt(groupCounts.get(independentGroup(item)) ?? 1)]));
-  const rated = training.filter(item => item.rating !== null && Number.isFinite(item.rating) && item.rating >= 1 && item.rating <= 10);
+  const rated = training.filter(item => isValidPersonalRating(item.rating));
   const totalRatedWeight = rated.reduce((sum, item) => sum + (weights.get(item.mediaId) ?? 1), 0);
   const baseline = totalRatedWeight
     ? rated.reduce((sum, item) => sum + item.rating! * (weights.get(item.mediaId) ?? 1), 0) / totalRatedWeight
     : 0;
   const baselinePositiveRate = totalRatedWeight
-    ? rated.filter(item => item.rating! >= 8).reduce((sum, item) => sum + (weights.get(item.mediaId) ?? 1), 0) / totalRatedWeight
+    ? rated.filter(item => isHighRated(item.rating!)).reduce((sum, item) => sum + (weights.get(item.mediaId) ?? 1), 0) / totalRatedWeight
     : 0;
   const featureTraining = new Map<string, Array<{ item: TasteEvidence; weight: number }>>();
   for (const item of training) {
@@ -99,11 +104,11 @@ function legacyRatingIntensityScores(training: readonly TasteEvidence[], candida
     const adjustedAverage = ratedWeight ? (ratedWeight * average + 3 * baseline) / (ratedWeight + 3) : baseline;
     const affinity = clamp((adjustedAverage - baseline) / 3, -1, 1);
     const totalWeight = entries.reduce((sum, entry) => sum + entry.weight, 0);
-    const positive = entries.filter(entry => (entry.item.rating !== null && entry.item.rating >= 8) || entry.item.favorite || entry.item.liked);
+    const positive = entries.filter(entry => isHighRated(entry.item.rating) || entry.item.favorite || entry.item.liked);
     const negative = entries.filter(entry => (entry.item.rating !== null && entry.item.rating <= 4) || entry.item.notInterested);
     const positiveSupport = positive.reduce((sum, entry) => {
       const rating = entry.item.rating;
-      return sum + entry.weight * (rating === 10 ? 1.2 : rating === 9 ? 1.1 : 1);
+      return sum + entry.weight * (isHighRated(rating) ? positiveRatingWeight(rating!) : 1);
     }, 0);
     const negativeSupport = negative.reduce((sum, entry) => sum + entry.weight, 0);
     const positiveShare = totalWeight ? positiveSupport / totalWeight : 0;
@@ -127,7 +132,7 @@ function legacyRatingIntensityScores(training: readonly TasteEvidence[], candida
 }
 
 function gradedRelevance(rating: number | null) {
-  return rating !== null && rating >= 8 ? 1 + 0.1 * (rating - 8) : 0;
+  return rating === null ? 0 : positiveRatingWeight(rating);
 }
 
 function rankingMetrics(items: readonly TasteEvidence[], scores: readonly number[]) {
@@ -161,8 +166,8 @@ function rankingMetrics(items: readonly TasteEvidence[], scores: readonly number
   }
   const groups = new Map<string, number>();
   for (const entry of top) groups.set(independentGroup(entry.item), (groups.get(independentGroup(entry.item)) ?? 0) + 1);
-  const low = items.filter(item => item.rating !== null && item.rating < 8);
-  const high = items.filter(item => item.rating !== null && item.rating >= 8);
+  const low = items.filter(item => item.rating !== null && item.rating <= HIGH_RATED_THRESHOLD);
+  const high = items.filter(item => isHighRated(item.rating));
   let wins = 0;
   let comparisons = 0;
   for (const positive of high) {
@@ -197,13 +202,20 @@ export function evaluateHeldoutRatings(
   prior = 0.5,
   specificityDamping = DEFAULT_SPECIFICITY_DAMPING,
   complementaryProviderWeight = DEFAULT_COMPLEMENTARY_PROVIDER_WEIGHT,
+  communityAdjustments: readonly number[] = [0, 0.05, 0.1, 0.15, 0.2],
 ) {
-  const candidates = holdout.filter(item => item.rating !== null && Number.isFinite(item.rating) && item.rating >= 1 && item.rating <= 10);
+  const candidates = holdout.filter(item => isValidPersonalRating(item.rating));
   const legacy = rankingMetrics(candidates, legacyRatingIntensityScores(training, candidates));
   const quantityFirst = alphas.map(alpha => {
     const profile = buildTasteProfile(training, prior, alpha, specificityDamping, complementaryProviderWeight);
     const scores = candidates.map(candidate => scoreTasteCandidate(profile, candidate as TasteCandidate).score);
     return { alpha, metrics: rankingMetrics(candidates, scores) };
   });
-  return { legacyRatingIntensity: legacy, quantityFirst };
+  const communityRelative: CommunityAdjustmentEvaluation[] = communityAdjustments.map(adjustment => {
+    const profile = buildTasteProfile(training, prior, POSITIVE_RATING_ALPHA, specificityDamping,
+      complementaryProviderWeight, adjustment);
+    const scores = candidates.map(candidate => scoreTasteCandidate(profile, candidate as TasteCandidate).score);
+    return { adjustment, metrics: rankingMetrics(candidates, scores) };
+  });
+  return { legacyRatingIntensity: legacy, quantityFirst, communityRelative };
 }

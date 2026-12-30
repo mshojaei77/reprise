@@ -7,4 +7,5 @@ services
 benchmarks
 docs
 data
+artifacts
 *.tsbuildinfo

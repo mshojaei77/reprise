@@ -1,0 +1,1 @@
+ALTER TABLE "rating_import_snapshots" ADD COLUMN "exact_mirror_local_only" boolean DEFAULT false NOT NULL;

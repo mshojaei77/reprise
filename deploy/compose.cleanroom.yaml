@@ -1,0 +1,16 @@
+# Use with a unique Compose project to isolate the database and artwork cache.
+# An empty model volume is intentional; provision the model only if the test needs
+# semantic search. The normal user installation continues using data/models.
+services:
+  web:
+    volumes:
+      - cleanroom-assets:/assets
+  artwork:
+    volumes:
+      - cleanroom-assets:/assets
+  recommender:
+    volumes:
+      - ./data/cleanroom-models:/models
+
+volumes:
+  cleanroom-assets:

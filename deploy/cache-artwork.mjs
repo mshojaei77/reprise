@@ -12,8 +12,13 @@ import { providerCanCacheArtwork, providerCanPersistMetadata } from '../src/lib/
 
 const root = process.env.REPRISE_ASSET_DIR || path.resolve('data/assets');
 const statePath = path.join(root, '.artwork-cache-state.json');
+const deliveryStatePath = path.join(root, '.delivery-v2.json');
 const maxFileBytes = Number(process.env.REPRISE_ARTWORK_MAX_BYTES) || 10 * 1024 * 1024;
-const maxCacheBytes = Number(process.env.REPRISE_ARTWORK_CACHE_MAX_BYTES) || 2 * 1024 * 1024 * 1024;
+const cacheBudgetCeiling = Number(process.env.REPRISE_ARTWORK_CACHE_MAX_BYTES) || 2 * 1024 * 1024 * 1024;
+const sharedCacheLimitMb = Number(process.env.ARTWORK_CACHE_MAX_MB);
+let maxCacheBytes = Number.isFinite(sharedCacheLimitMb) && sharedCacheLimitMb > 0
+  ? Math.min(Math.floor(sharedCacheLimitMb * 1024 * 1024), cacheBudgetCeiling)
+  : cacheBudgetCeiling;
 const maxCacheFiles = Number(process.env.REPRISE_ARTWORK_CACHE_MAX_FILES) || 50000;
 const omdbDailyLimit = Math.min(900, Math.max(1, Number(process.env.REPRISE_OMDB_DAILY_LIMIT) || 700));
 const omdbConcurrency = Math.min(4, Math.max(1, Number(process.env.REPRISE_OMDB_CONCURRENCY) || 3));
@@ -89,14 +94,73 @@ function makeStateCheckpointer(state) {
 }
 
 async function cacheUsage() {
-  const names = await readdir(root).catch(() => []);
+  const names = (await readdir(root, { withFileTypes: true }).catch(() => []))
+    .filter(entry => entry.isFile() && /^[\da-f]{64}$/i.test(entry.name))
+    .map(entry => entry.name);
   let bytes = 0;
   let files = 0;
-  for (const name of names) {
-    if (!/^[\da-f]{64}$/i.test(name)) continue;
-    try { const info = await stat(path.join(root, name)); if (info.isFile()) { bytes += info.size; files += 1; } } catch {}
+  let next = 0;
+  const workers = Array.from({ length: Math.min(32, names.length) }, async () => {
+    while (next < names.length) {
+      const name = names[next++];
+      try {
+        const info = await stat(path.join(root, name));
+        if (info.isFile()) { bytes += info.size; files += 1; }
+      } catch {}
+    }
+  });
+  await Promise.all(workers);
+  return { bytes, files, keys: new Set(names) };
+}
+
+async function activeCacheLimit() {
+  try {
+    const saved = JSON.parse(await readFile(deliveryStatePath, 'utf8'));
+    const requested = Number(saved.limit);
+    if (Number.isSafeInteger(requested) && requested > 0) return Math.min(requested, cacheBudgetCeiling);
+  } catch {}
+  return maxCacheBytes;
+}
+
+async function syncDeliveryIndex(state) {
+  if (!cacheUsageSnapshot) return;
+  let saved = {};
+  try { saved = JSON.parse(await readFile(deliveryStatePath, 'utf8')); } catch {}
+  const entries = Object.fromEntries(Object.entries(saved.entries ?? {})
+    .filter(([key, entry]) => cacheUsageSnapshot.keys.has(key) && normalizeArtworkSource(entry.source)));
+  for (const [key, asset] of Object.entries(state.assets ?? {})) {
+    const source = normalizeArtworkSource(asset.originalUrl);
+    if (!cacheUsageSnapshot.keys.has(key) || !source || !Number.isSafeInteger(asset.fileSize) || asset.fileSize <= 0) continue;
+    const previous = entries[key];
+    const fetched = Date.parse(asset.lastAccessedAt ?? asset.fetchedAt ?? '') || Date.now();
+    const expiry = asset.expiry ? Date.parse(asset.expiry) : previous?.expires ?? Number.MAX_SAFE_INTEGER;
+    entries[key] = {
+      source,
+      bytes: asset.fileSize,
+      used: Number.isFinite(previous?.used) ? previous.used : fetched,
+      hits: Number.isSafeInteger(previous?.hits) ? previous.hits : 0,
+      expires: Number.isFinite(expiry) ? expiry : Number.MAX_SAFE_INTEGER,
+      digest: asset.contentHash,
+    };
   }
-  return { bytes, files };
+  const entriesBytes = Object.values(entries).reduce((sum, entry) => sum + (Number(entry.bytes) || 0), 0);
+  const configured = Number(saved.limit);
+  const limit = Number.isSafeInteger(configured) && configured > 0
+    ? Math.min(configured, cacheBudgetCeiling) : maxCacheBytes;
+  const temporary = `${deliveryStatePath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, JSON.stringify({
+      limit,
+      paused: Boolean(saved.paused),
+      reservedBytes: Math.max(0, cacheUsageSnapshot.bytes - entriesBytes),
+      reservedFiles: Math.max(0, cacheUsageSnapshot.files - Object.keys(entries).length),
+      entries,
+    }), { flag: 'wx', mode: 0o640 });
+    const file = await open(temporary, 'r+');
+    try { await file.sync(); } finally { await file.close(); }
+    await rename(temporary, deliveryStatePath);
+    maxCacheBytes = limit;
+  } finally { await unlink(temporary).catch(() => {}); }
 }
 
 function recordAsset(state, job, bytes, type, refresh = true) {
@@ -1119,7 +1183,6 @@ async function processQueuedArtworkJobs(client, options, state, checkpoint) {
 async function processRun(options) {
   await mkdir(root, { recursive: true });
   const state = await loadState();
-  cacheUsageSnapshot = await cacheUsage();
   const checkpoint = makeStateCheckpointer(state);
   let client;
   try { client = await connect(); } catch (error) { if (!options.sourceUrl) throw error; }
@@ -1130,6 +1193,8 @@ async function processRun(options) {
       if (!lock.rows[0].locked) throw new Error('Another artwork worker already owns the queue.');
       locked = true;
     }
+    maxCacheBytes = await activeCacheLimit();
+    cacheUsageSnapshot = await cacheUsage();
     if (client) await recheckFailedArtworkProviders(client, state);
     await saveState(state);
     const watchmode = client ? await enrichWatchmode(client, state, options.limit)
@@ -1139,6 +1204,7 @@ async function processRun(options) {
       : { processed: 0, successes: 0, failures: 0, recoveredStaleDownloads: 0, processedKeys: new Set() };
     if (client && queued.processed >= Math.min(8, options.limit)) {
       await checkpoint(true);
+      if (queued.successes > 0) await syncDeliveryIndex(state);
       console.log(JSON.stringify({ queued, enrichment: { deferred: 'artwork_backlog', watchmode }, cacheFiles: cacheUsageSnapshot.files,
         cacheBytes: cacheUsageSnapshot.bytes, omdbRequestsToday: state.omdb.requests, omdbDailyLimit }));
       return { queuedProcessed: queued.processed };
@@ -1161,6 +1227,7 @@ async function processRun(options) {
     if (client && !options.sourceUrl && !options.priorityMediaIds.length) {
       state.jobs = {};
       await checkpoint(true);
+      if (queued.successes > 0) await syncDeliveryIndex(state);
       return { queuedProcessed: queued.processed };
     }
     const priorJobs = state.jobs;
@@ -1220,6 +1287,7 @@ async function processRun(options) {
     });
     await Promise.all(workers);
     await checkpoint(true);
+    if (queued.successes > 0 || alreadyCached > 0 || successes > 0) await syncDeliveryIndex(state);
     const usage = cacheUsageSnapshot;
     console.log(JSON.stringify({ discovered: discovered.size, queued, alreadyCached, attempted: pending.length, successes, failures, enrichment,
       retrying: Object.keys(state.jobs).length, cacheFiles: usage.files, cacheBytes: usage.bytes,

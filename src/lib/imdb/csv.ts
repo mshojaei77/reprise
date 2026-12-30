@@ -32,13 +32,13 @@ export type ImdbCsvSummary = {
   validated: number;
   uniqueImdbIds: number;
   typeCounts: Record<string, number>;
-  averageRating: number;
-  medianRating: number;
+  averageRating: number | null;
+  medianRating: number | null;
   rated8To10: number;
   rated9To10: number;
   rated1To4: number;
-  earliestRatingDate: string;
-  latestRatingDate: string;
+  earliestRatingDate: string | null;
+  latestRatingDate: string | null;
   partialReleaseDates: number;
   missingRuntime: number;
   missingDirectors: number;
@@ -129,8 +129,6 @@ export function validateImdbCsv(input: string): { rows: ImdbRatingRow[]; summary
   if (headers.length !== COLUMNS.length || missing.length || extra.length || headerSet.size !== headers.length) {
     throw new Error(`IMDb export has an invalid structure: missing columns ${missing.join(', ') || 'none'}; unexpected or duplicate columns ${extra.join(', ') || (headerSet.size !== headers.length ? 'duplicate header' : 'none')}.`);
   }
-  if (!records.length) throw new Error('IMDb export contains no rating rows.');
-
   const ids = new Set<string>();
   const types: Record<string, number> = {};
   const rows = records.map((values, index): ImdbRatingRow => {
@@ -205,7 +203,7 @@ export function validateImdbCsv(input: string): { rows: ImdbRatingRow[]; summary
 
   const ratings = rows.map(row => row.personalRating).sort((a, b) => a - b);
   const middle = Math.floor(ratings.length / 2);
-  const medianRating = ratings.length % 2
+  const medianRating = ratings.length === 0 ? null : ratings.length % 2
     ? ratings[middle]
     : (ratings[middle - 1] + ratings[middle]) / 2;
   const dates = rows.map(row => row.ratedAt).sort();
@@ -216,13 +214,15 @@ export function validateImdbCsv(input: string): { rows: ImdbRatingRow[]; summary
       validated: rows.length,
       uniqueImdbIds: ids.size,
       typeCounts: types,
-      averageRating: Math.round(ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length * 100) / 100,
+      averageRating: ratings.length
+        ? Math.round(ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length * 100) / 100
+        : null,
       medianRating,
       rated8To10: ratings.filter(rating => rating >= 8).length,
       rated9To10: ratings.filter(rating => rating >= 9).length,
       rated1To4: ratings.filter(rating => rating <= 4).length,
-      earliestRatingDate: dates[0],
-      latestRatingDate: dates[dates.length - 1],
+      earliestRatingDate: dates[0] ?? null,
+      latestRatingDate: dates[dates.length - 1] ?? null,
       partialReleaseDates: rows.filter(row => row.releaseDatePrecision === 'month' || row.releaseDatePrecision === 'year').length,
       missingRuntime: rows.filter(row => row.runtimeMinutes === null).length,
       missingDirectors: rows.filter(row => row.directors.length === 0).length,

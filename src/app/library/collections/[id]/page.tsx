@@ -11,6 +11,7 @@ import { param, UUID, type Params } from '@/lib/cinema/catalog';
 import { activeProfile } from '@/lib/local-session';
 import { getDatabase } from '@/lib/db/connection';
 import { collections, collectionItems, media } from '@/lib/db/schema';
+import { collectionFolderList } from '@/lib/cinema/personal';
 import { smartWatchlistForProfile } from '@/lib/cinema/smart-watchlists';
 import { CollectionEnhancements } from '@/components/cinema/collection-enhancements';
 
@@ -25,6 +26,7 @@ export default async function CollectionPage({ params, searchParams }: {
   if (!db || !UUID.test(id)) notFound();
   const [collection] = await db.select().from(collections).where(and(eq(collections.id, id), eq(collections.profileId, profile)));
   if (!collection) notFound();
+  const folders = await collectionFolderList(profile);
   if (collection.collectionType === 'smart') {
     const smart = await smartWatchlistForProfile(profile, id);
     if (!smart) notFound();
@@ -54,6 +56,7 @@ export default async function CollectionPage({ params, searchParams }: {
         <ActionForm action={setGeneratedCollectionPinned} label={smart.pinned ? 'Unpin' : 'Pin below navigation'} inline>
           <input type="hidden" name="id" value={id} /><input type="hidden" name="pinned" value={String(!smart.pinned)} />
         </ActionForm>
+        <MoveCollectionForm collectionId={id} folderId={collection.folderId} folders={folders} />
         <ActionForm action={setGeneratedCollectionArchived} label={smart.archived ? 'Restore' : 'Archive'}
           confirm={smart.archived ? undefined : `Archive “${smart.name}”? You can restore it later from Watchlist.`} inline>
           <input type="hidden" name="id" value={id} /><input type="hidden" name="archived" value={String(!smart.archived)} />
@@ -87,6 +90,7 @@ export default async function CollectionPage({ params, searchParams }: {
         <ActionForm action={setGeneratedCollectionPinned} label={mix.pinned ? 'Unpin' : 'Pin below navigation'} inline>
           <input type="hidden" name="id" value={id} /><input type="hidden" name="pinned" value={String(!mix.pinned)} />
         </ActionForm>
+        <MoveCollectionForm collectionId={id} folderId={collection.folderId} folders={folders} />
         <ActionForm action={setGeneratedCollectionArchived} label={mix.archived ? 'Restore' : 'Archive'}
           confirm={mix.archived ? undefined : `Archive “${mix.name}”? You can restore it from Discover.`} inline>
           <input type="hidden" name="id" value={id} /><input type="hidden" name="archived" value={String(!mix.archived)} />
@@ -113,6 +117,7 @@ export default async function CollectionPage({ params, searchParams }: {
       {param(query, 'enhance') === '1' ? 'Close Smart Enhance' : 'Find complementary titles'}
     </Link>
     <div className="cinema-row">
+      <MoveCollectionForm collectionId={id} folderId={collection.folderId} folders={folders} />
       <ActionForm action={changeCollection} label="Rename" inline>
         <input type="hidden" name="id" value={id} /><input type="hidden" name="operation" value="rename" />
         <input className="cinema-input" name="name" aria-label="Collection name" defaultValue={collection.name} required maxLength={100} />
@@ -132,4 +137,15 @@ export default async function CollectionPage({ params, searchParams }: {
     </article>)}</div> : <Empty><p>This collection is empty. Add titles from the library or a title’s detail page.</p></Empty>}
     {param(query, 'enhance') === '1' && <CollectionEnhancements profile={profile} collectionId={id} />}
   </main>;
+}
+
+function MoveCollectionForm({ collectionId, folderId, folders }: {
+  collectionId: string; folderId: string | null; folders: Array<{ id: string; name: string; position: number }>;
+}) {
+  return <ActionForm action={changeCollection} label="Move to folder" inline>
+    <input type="hidden" name="id" value={collectionId} /><input type="hidden" name="operation" value="folder" />
+    <label className="sr-only">Collection folder<select name="folderId" defaultValue={folderId ?? ''}>
+      <option value="">No folder</option>{folders.map(folder => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
+    </select></label>
+  </ActionForm>;
 }

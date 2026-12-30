@@ -2,12 +2,13 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { FiBookmark, FiCheckCircle, FiInfo, FiMoreHorizontal, FiRepeat, FiRotateCcw, FiStar, FiX } from 'react-icons/fi';
+import { FiBookmark, FiCheckCircle, FiInfo, FiMoreHorizontal, FiRepeat, FiRotateCcw, FiX } from 'react-icons/fi';
 import {
   hideFromGeneratedCollection, recordRecommendationExposure, recordRecommendationOpened, restoreGeneratedCollectionItem,
-  saveCardFeedback, saveFeatureFeedback, undoCardFeedback,
+  confirmTitleWatched, saveCardFeedback, saveFeatureFeedback, undoCardFeedback,
 } from '@/lib/cinema/actions';
 import type { TitleFeatureFeedbackOption } from '@/lib/cinema/feature-feedback';
+import { RatingEditor, UndoInteractionMutationButton } from './rating-editor';
 
 export async function sendFeedback(id: string, name: string, value: string) {
   return saveCardFeedback(id, name, value, crypto.randomUUID(), new Date().toISOString());
@@ -26,11 +27,13 @@ export function IconButton({ label, children, onClick, pressed, disabled }: {
 
 export type CardContext = 'discovery' | 'library' | 'watchlist' | 'rewatch';
 
-export function CardActions({ id, title, context, watched, saved, revisit, rating, tasteExcluded = false,
+export function CardActions({ id, title, context, watched, saved, revisit, rating, ratingUpdatedAt, kind = 'movie',
+  viewingStatus = null, tasteExcluded = false,
   snoozedUntil, featureOptions = [], exposureSurface, recommendationSource = 'personalized',
   generatedCollectionId, generatedCollectionType, position = 0, reason, children, compact = false }: {
   id: string; title: string; context: CardContext; watched: boolean; saved: boolean;
-  revisit: boolean; rating?: number | null; tasteExcluded?: boolean; snoozedUntil?: Date | string | null;
+  revisit: boolean; rating?: number | null; ratingUpdatedAt?: Date | string | null; kind?: 'movie' | 'series' | 'season' | 'episode';
+  viewingStatus?: 'started' | 'paused' | 'finished' | 'abandoned' | null; tasteExcluded?: boolean; snoozedUntil?: Date | string | null;
   featureOptions?: TitleFeatureFeedbackOption[]; exposureSurface?: string; recommendationSource?: string; position?: number;
   generatedCollectionId?: string; generatedCollectionType?: 'smart' | 'mix';
   reason?: string; children?: ReactNode; compact?: boolean;
@@ -52,6 +55,8 @@ export function CardActions({ id, title, context, watched, saved, revisit, ratin
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
   const [undo, setUndo] = useState<{ id: string; restore: () => void }>();
+  const [watchedRatingRequest, setWatchedRatingRequest] = useState(0);
+  const [watchedUndoMutationId, setWatchedUndoMutationId] = useState<string | null>(null);
 
   useEffect(() => {
     if ((context !== 'discovery' && context !== 'rewatch') || !exposureSurface || !root.current || impressionKey.current) return;
@@ -102,12 +107,38 @@ export function CardActions({ id, title, context, watched, saved, revisit, ratin
     if (hide) setHidden(true);
     try {
       const result = await sendFeedback(id, name, value);
-      if (result.error || !result.undoEventId) throw new Error();
-      setUndo({ id: result.undoEventId, restore });
+      if (result.error || (!result.undoEventId && !result.undoMutationId)) throw new Error(result.message);
+      if (result.undoMutationId) setWatchedUndoMutationId(result.undoMutationId);
+      else if (result.undoEventId) setUndo({ id: result.undoEventId, restore });
     } catch {
       restore();
       setNotice('Couldn’t save. Try again.');
     } finally { lock.current = false; setPending(false); }
+  }
+
+  async function markWatched() {
+    if (lock.current || viewed) return;
+    if (rating == null) {
+      setWatchedRatingRequest(request => request + 1);
+      return;
+    }
+    lock.current = true;
+    setPending(true);
+    setNotice('');
+    setViewed(true);
+    try {
+      const result = await confirmTitleWatched(id, null, rating, ratingUpdatedAt instanceof Date
+        ? ratingUpdatedAt.toISOString() : ratingUpdatedAt ?? null);
+      if (result.error || !result.undoMutationId) throw new Error(result.message);
+      setWatchedUndoMutationId(result.undoMutationId);
+      setNotice(result.message);
+    } catch (error) {
+      setViewed(false);
+      setNotice(error instanceof Error ? error.message : 'Could not mark this title watched.');
+    } finally {
+      lock.current = false;
+      setPending(false);
+    }
   }
 
   async function revert() {
@@ -192,13 +223,15 @@ export function CardActions({ id, title, context, watched, saved, revisit, ratin
       {context === 'rewatch' && viewed
         ? <Link className="cinema-icon-button" title="Log a rewatch" data-tooltip="Log a rewatch"
           aria-label="Log a rewatch" href={`/quick-add?title=${id}&rewatch=1`}><FiRepeat /></Link>
-        : <IconButton label={viewed ? 'Previously watched' : 'Mark as previously watched'} pressed={viewed}
-          disabled={pending || viewed} onClick={() => act('alreadyWatched', 'on', discovery)}><FiCheckCircle fill={viewed ? 'currentColor' : 'none'} /></IconButton>}
+        : <IconButton label={viewed ? 'Previously watched' : 'Mark as watched'} pressed={viewed}
+          disabled={pending || viewed} onClick={markWatched}><FiCheckCircle fill={viewed ? 'currentColor' : 'none'} /></IconButton>}
       {discovery || context === 'rewatch' ? <IconButton label={discovery ? 'Not interested' : 'Dismiss revisit suggestion'}
         disabled={pending} onClick={() => act('interested', 'off', true)}><FiX /></IconButton> :
-        context === 'library' && <Link className="cinema-icon-button" href={`/quick-add?title=${id}`}
-          aria-label={rating == null ? 'Rate title' : `Edit rating, ${rating} out of 10`}
-          title="Edit rating" data-tooltip="Edit rating"><FiStar /></Link>}
+        null}
+      <RatingEditor mediaId={id} title={title} kind={kind}
+        rating={rating ?? null} ratingUpdatedAt={ratingUpdatedAt} viewingStatus={viewingStatus}
+        openRequest={watchedRatingRequest} requestIntent="watched"
+        onConfirmed={() => setViewed(true)} />
       {context === 'rewatch'
         ? <IconButton label={queued ? 'Remove from revisit queue' : 'Add to revisit queue'} pressed={queued}
           disabled={pending} onClick={() => act('wantsToRewatch', queued ? 'off' : 'on')}><FiBookmark fill={queued ? 'currentColor' : 'none'} /></IconButton>
@@ -208,6 +241,8 @@ export function CardActions({ id, title, context, watched, saved, revisit, ratin
     </div>}
     {!hidden && undo && <IconButton label="Undo" disabled={pending} onClick={revert}><FiRotateCcw /></IconButton>}
     {notice && <span className="cinema-feedback" role="alert">{notice}</span>}
+    {watchedUndoMutationId && <UndoInteractionMutationButton mutationId={watchedUndoMutationId}
+      onUndone={() => { setWatchedUndoMutationId(null); setViewed(false); }} />}
     <dialog ref={dialog} className="cinema-card-dialog" aria-label={`Actions for ${title}`}>
       <div className="section-head"><strong>{title}</strong><form method="dialog">
         <button className="cinema-icon-button" aria-label="Close actions" title="Close actions"><FiX /></button>

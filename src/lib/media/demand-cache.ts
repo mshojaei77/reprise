@@ -1,12 +1,14 @@
 import { readFile, stat, rename, writeFile, unlink, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { sql } from 'drizzle-orm';
 import sharp from 'sharp';
 import { safeFetch } from '../services/safe-fetch';
 import { providerArtworkAccess, providerPolicies } from '../providers/policy';
 import { artworkCacheKey } from './artwork-cache-key';
 import { foregroundArtworkLookup } from './artwork-foreground';
 import { artworkContentType, normalizeArtworkSource } from './artwork-source';
+import { getDatabase } from '../db/connection';
 
 const root = process.env.REPRISE_ASSET_DIR || '';
 const maximum = Number(process.env.REPRISE_ARTWORK_MAX_BYTES) || 10485760;
@@ -74,8 +76,18 @@ function serialize(work:()=>Promise<void>) {
   return result;
 }
 const indexPath = join(root,'.delivery-v2.json');
-type Checkpoint = { limit?: number; paused?: boolean; entries?: Record<string, Entry> };
+type Checkpoint = {
+  limit?: number;
+  paused?: boolean;
+  reservedBytes?: number;
+  reservedFiles?: number;
+  entries?: Record<string, Entry>;
+};
 let checkpointRead: Promise<Checkpoint | null> | undefined;
+let diskUsageNeedsRefresh = true;
+let indexMtime = 0;
+let reservedBytes = 0;
+let reservedFiles = 0;
 function readCheckpoint() {
   return checkpointRead ??= readFile(indexPath, 'utf8').then(data => JSON.parse(data) as Checkpoint).catch(() => null);
 }
@@ -84,12 +96,17 @@ async function initialize() {
   const saved = await readCheckpoint();
   if (saved?.limit) limit = saved.limit;
   paused = Boolean(saved?.paused);
+  reservedBytes = Math.max(0, Number(saved?.reservedBytes) || 0);
+  reservedFiles = Math.max(0, Number(saved?.reservedFiles) || 0);
+  usage = reservedBytes;
   for (const [key, entry] of Object.entries(saved?.entries ?? {}) as Array<[string, Entry]>) {
     if (!/^[a-f0-9]{64}$/.test(key) || !normalizeArtworkSource(entry.source) ||
         !Number.isSafeInteger(entry.bytes) || entry.bytes <= 0) continue;
     entries.set(key, entry);
     usage += entry.bytes;
   }
+  indexMtime = (await stat(indexPath).catch(() => null))?.mtimeMs ?? 0;
+  diskUsageNeedsRefresh = false;
 }
 let ready: Promise<void> | undefined;
 function index() {
@@ -164,8 +181,10 @@ async function makeSpace(bytes:number, purge=false) {
 }
 async function checkpoint() {
   const temp = indexPath + '.' + randomUUID();
-  await writeFile(temp,JSON.stringify({limit,paused,entries:Object.fromEntries(entries)}));
+  await writeFile(temp,JSON.stringify({limit,paused,reservedBytes,reservedFiles,entries:Object.fromEntries(entries)}));
   await rename(temp,indexPath);
+  indexMtime = (await stat(indexPath).catch(() => null))?.mtimeMs ?? indexMtime;
+  diskUsageNeedsRefresh = false;
 }
 let dirty = false;
 function scheduleSave() {
@@ -173,13 +192,36 @@ function scheduleSave() {
   dirty = true;
   setTimeout(()=>{dirty=false; void serialize(checkpoint).catch(()=>{});},1000).unref();
 }
+async function refreshDiskUsage() {
+  const currentMtime = (await stat(indexPath).catch(() => null))?.mtimeMs ?? 0;
+  if (currentMtime === indexMtime && !diskUsageNeedsRefresh) return;
+  const saved = await readFile(indexPath, 'utf8').then(data => JSON.parse(data) as Checkpoint).catch(() => null);
+  if (saved) {
+    entries.clear();
+    usage = Math.max(0, Number(saved.reservedBytes) || 0);
+    reservedBytes = usage;
+    reservedFiles = Math.max(0, Number(saved.reservedFiles) || 0);
+    if (Number.isFinite(saved.limit) && saved.limit! > 0) limit = saved.limit!;
+    paused = Boolean(saved.paused);
+    for (const [key, entry] of Object.entries(saved.entries ?? {})) {
+      if (!/^[a-f0-9]{64}$/.test(key) || !normalizeArtworkSource(entry.source) ||
+          !Number.isSafeInteger(entry.bytes) || entry.bytes <= 0) continue;
+      entries.set(key, entry);
+      usage += entry.bytes;
+    }
+  }
+  indexMtime = currentMtime;
+  diskUsageNeedsRefresh = false;
+}
 export async function cacheStats() {
   await index();
-  return { ...metrics, usage, limit, paused, readOnly:!deliveryCacheWritesAllowed, files:entries.size, memorySize, active,
+  await serialize(refreshDiskUsage);
+  return { ...metrics, usage, limit, paused, readOnly:!deliveryCacheWritesAllowed, files:entries.size + reservedFiles, memorySize, active,
     waiting:waiting.length, hosts:Object.fromEntries(circuits) };
 }
 export async function configureCache(action:string) {
   await index();
+  await serialize(refreshDiskUsage);
   if (!deliveryCacheWritesAllowed) {
     if (action === 'toggle') paused = !paused;
     return;
@@ -265,18 +307,27 @@ async function acquire(source:string,key:string,priority:number,original:string,
     const expires = localSource?.expires ?? Date.now()+ttl;
     if (canPersist) {
       const persist = async () => serialize(async()=>{
-        await makeSpace(optimized.length);
-        if (usage+optimized.length > limit) return;
-        const target = join(root,key);
-        const temp = target+'.delivery-'+randomUUID()+'.tmp';
-        try {
-          await writeFile(temp,optimized,{flag:'wx'});
-          await rename(temp,target);
-          usage += optimized.length - (entries.get(key)?.bytes ?? 0);
-          entries.set(key,{source,bytes:optimized.length,used:Date.now(),hits:1,expires,digest});
-          metrics.writes++;
-          scheduleSave();
-        } finally { await unlink(temp).catch(()=>{}); }
+        const db = getDatabase();
+        if (!db) return;
+        await db.transaction(async tx => {
+          const lock = await tx.execute<{ locked: boolean }>(sql`
+            SELECT pg_try_advisory_xact_lock(hashtext('reprise-artwork-cache')) AS locked
+          `);
+          if (!lock.rows[0]?.locked) { diskUsageNeedsRefresh = true; return; }
+          await refreshDiskUsage();
+          await makeSpace(optimized.length);
+          if (usage+optimized.length > limit) return;
+          const target = join(root,key);
+          const temp = target+'.delivery-'+randomUUID()+'.tmp';
+          try {
+            await writeFile(temp,optimized,{flag:'wx'});
+            await rename(temp,target);
+            usage += optimized.length - (entries.get(key)?.bytes ?? 0);
+            entries.set(key,{source,bytes:optimized.length,used:Date.now(),hits:1,expires,digest});
+            metrics.writes++;
+            scheduleSave();
+          } finally { await unlink(temp).catch(()=>{}); }
+        });
       });
       void index().then(persist).catch(()=>{});
     }

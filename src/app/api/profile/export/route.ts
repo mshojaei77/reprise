@@ -2,9 +2,9 @@ import { eq, inArray } from 'drizzle-orm';
 import { activeProfile } from '@/lib/local-session';
 import { getDatabase } from '@/lib/db/connection';
 import {
-  collections, collectionItems, interactionEvents, interactionState, media, mediaIdentifiers,
+  collectionFolders, collections, collectionItems, interactionEvents, interactionState, media, mediaIdentifiers,
   personalHistoryConfirmationBatchItems, personalHistoryConfirmationBatches, personalHistoryImportDecisions,
-  personalHistoryImports, personalRatingImports, profiles, tastePreferences,
+  personalHistoryImports, personalRatingImports, personalTopTen, profiles, tastePreferences,
 } from '@/lib/db/schema';
 
 export async function GET() {
@@ -31,8 +31,16 @@ export async function GET() {
       .where(eq(personalHistoryConfirmationBatchItems.profileId, profile));
     const preferences = await tx.select().from(tastePreferences)
       .where(eq(tastePreferences.profileId, profile));
-    const lists = await tx.select({ id: collections.id, name: collections.name }).from(collections)
-      .where(eq(collections.profileId, profile));
+    const topTen = await tx.select().from(personalTopTen)
+      .where(eq(personalTopTen.profileId, profile)).orderBy(personalTopTen.position);
+    const folders = await tx.select().from(collectionFolders).where(eq(collectionFolders.profileId, profile))
+      .orderBy(collectionFolders.position, collectionFolders.name);
+    const lists = await tx.select({
+      id: collections.id, name: collections.name, folderId: collections.folderId,
+      collectionType: collections.collectionType, smartPrompt: collections.smartPrompt, smartSpec: collections.smartSpec,
+      refreshPolicy: collections.refreshPolicy, frozen: collections.frozen, pinned: collections.pinned,
+      archived: collections.archived, lastRefreshedAt: collections.lastRefreshedAt,
+    }).from(collections).where(eq(collections.profileId, profile));
     const items = await tx.select({ collectionId: collectionItems.collectionId, mediaId: collectionItems.mediaId, position: collectionItems.position })
       .from(collectionItems).innerJoin(collections, eq(collectionItems.collectionId, collections.id))
       .where(eq(collections.profileId, profile)).orderBy(collectionItems.position);
@@ -42,6 +50,7 @@ export async function GET() {
       ...importedRatings.flatMap(item => item.mediaId ? [item.mediaId] : []),
       ...historyDecisions.flatMap(item => item.mediaId ? [item.mediaId] : []),
       ...items.map(item => item.mediaId),
+      ...topTen.map(item => item.mediaId),
     ])];
     const titles = [];
     const identifiers = [];
@@ -52,11 +61,11 @@ export async function GET() {
     }
     return {
       events, state, importedRatings, historyImports, historyDecisions, historyBatches, historyBatchItems, preferences,
-      tastePreferencesReviewedAt: profileSettings?.tastePreferencesReviewedAt ?? null,
-      collections: lists, collectionItems: items, titles, identifiers,
+      tastePreferencesReviewedAt: profileSettings?.tastePreferencesReviewedAt ?? null, personalTopTen: topTen,
+      collectionFolders: folders, collections: lists, collectionItems: items, titles, identifiers,
     };
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
   return Response.json({ version: 1, exportedAt: new Date().toISOString(), ...data }, {
-    headers: { ...headers, 'Content-Disposition': 'attachment; filename="reprise-profile.json"' },
+    headers: { ...headers, 'Content-Disposition': 'attachment; filename="watchify-profile.json"' },
   });
 }

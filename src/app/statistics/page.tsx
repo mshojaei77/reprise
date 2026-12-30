@@ -11,6 +11,9 @@ import { interactionEvents } from '@/lib/db/schema';
 import { and, asc, eq, gte, inArray, lt } from 'drizzle-orm';
 import { effectiveEvent, viewingKinds } from '@/lib/cinema/catalog';
 import { replayWindow, summarizeReplay, type ReplayPeriod, type ReplayViewing } from '@/lib/cinema/replay';
+import { isHighRated, isValidPersonalRating } from '@/lib/cinema/rating-rules';
+import { comparePersonalCommunityRatings } from '@/lib/cinema/community-relative';
+import { CommunityAlignment } from '@/components/cinema/community-alignment';
 
 export default async function Statistics({ searchParams }: { searchParams: Promise<Params> }) {
   const params = await searchParams;
@@ -33,20 +36,40 @@ export default async function Statistics({ searchParams }: { searchParams: Promi
   const window = replayWindow(replayPeriod, replayYear, replaySlot);
   const profile = await activeProfile();
   const [data, discovery] = profile ? await Promise.all([
-    summaries(profile, `statistics-v5:${range}:${replayPeriod}:${replayYear}:${replaySlot}`, range, window), discoveryMetrics(profile),
+    summaries(profile, `statistics-v7:${range}:${replayPeriod}:${replayYear}:${replaySlot}`, range, window), discoveryMetrics(profile),
   ]) : [null, null];
   const featuredTitle = data?.heroId ? (await titlesById([data.heroId])).get(data.heroId) : undefined;
   const replayBackdrop = data?.heroId
     ? await artwork(data.heroId, true) ?? featuredTitle?.backdropUrl ?? null : null;
-  return <main className="cinema-page">
+  return <main className="cinema-page stats-screen">
     {!data ? <Empty><Link className="cinema-text-link" href="/profile">Sign in to see your statistics</Link></Empty> : <>
-      <Hero title="Your year in cinema" label="Statistics" image={replayBackdrop} className="statistics-hero" featured>
+      <Hero title="Statistics" label="Your cinema" mediaId={data.heroId} image={replayBackdrop ?? featuredTitle?.posterUrl} className="statistics-hero" featured>
         <p>A personal view of what you rated, watched, and returned to.</p>
         <div className="cinema-row"><span>{data.metrics[0]?.[1]} rated titles</span><span>{data.metrics[3]?.[1]} confirmed viewings</span>
-          <Link className="cinema-button primary" href="#watchify-replay">Explore Watchify Replay</Link></div>
+          <Link className="cinema-button" href="#watchify-replay">Explore Watchify Replay</Link></div>
       </Hero>
-      <Panel title="Your cinema overview"><Metrics items={data.metrics} /></Panel>
-      <div id="watchify-replay"><Panel title={`Watchify Replay · ${data.replay.label}`}>
+
+      <div className="analytics-grid">
+        <Panel title="Your cinema overview"><Metrics items={data.metrics} /></Panel>
+        <Panel title="Rating distribution"><Histogram items={data.distribution} /></Panel>
+
+        <Panel title="Rating activity">
+          <nav className="timeline-range" aria-label="Rating activity date range">
+            {([['12m', '12 months'], ['24m', '24 months'], ['all', 'All time']] as const).map(([key, label]) =>
+              <Link key={key} href={key === 'all' ? '/statistics' : `/statistics?range=${key}`}
+                aria-current={range === key ? 'page' : undefined}>{label}</Link>)}
+          </nav>
+          <RatingTimeline items={data.monthly} />
+        </Panel>
+        <Panel title="Movies and TV rated"><Bars items={data.types} /></Panel>
+        <Panel title="Genres you’ve rated"><Bars items={data.genres} /></Panel>
+        <Panel title="Release eras"><Bars items={data.eras} /></Panel>
+        <Panel title="Directors in your highest ratings"><Bars items={data.directors} /></Panel>
+        <Panel title="Original languages"><Bars items={data.languages} /></Panel>
+        <Panel title="Running times"><Bars items={data.runtime} /></Panel>
+      </div>
+      <CommunityAlignment comparisons={data.communityComparisons} />
+      <div id="watchify-replay" tabIndex={-1}><Panel title={`Watchify Replay · ${data.replay.label}`}>
         <form action="/statistics" method="get" className="replay-controls">
           <label>Replay period<select name="period" defaultValue={replayPeriod}>
             <option value="month">Monthly</option><option value="quarter">Quarterly</option><option value="year">Annual</option>
@@ -82,26 +105,9 @@ export default async function Statistics({ searchParams }: { searchParams: Promi
         <p>These measures use visible recommendation impressions and later saved ratings. Opening a title is curiosity, not a success signal.</p>
         <Metrics items={[
           ['Visible recommendations', discovery.impressions], ['Opened titles', discovery.opened],
-          ['Later rated 8–10', discovery.successful], ['Repeat exposures', discovery.repeated],
+          ['Later high-rated', discovery.successful], ['Repeat exposures', discovery.repeated],
         ]} />
       </Panel>}
-      <div className="analytics-grid">
-        <Panel title="Rating distribution"><Histogram items={data.distribution} /></Panel>
-        <Panel title="Movies and TV rated"><Bars items={data.types} /></Panel>
-        <Panel title="Rating activity">
-          <nav className="timeline-range" aria-label="Rating activity date range">
-            {([['12m', '12 months'], ['24m', '24 months'], ['all', 'All time']] as const).map(([key, label]) =>
-              <Link key={key} href={key === 'all' ? '/statistics' : `/statistics?range=${key}`}
-                aria-current={range === key ? 'page' : undefined}>{label}</Link>)}
-          </nav>
-          <RatingTimeline items={data.monthly} />
-        </Panel>
-        <Panel title="Genres you’ve rated"><Bars items={data.genres} /></Panel>
-        <Panel title="Release eras"><Bars items={data.eras} /></Panel>
-        <Panel title="Directors in your highest ratings"><Bars items={data.directors} /></Panel>
-        <Panel title="Original languages"><Bars items={data.languages} /></Panel>
-        <Panel title="Running times"><Bars items={data.runtime} /></Panel>
-      </div>
     </>}
   </main>;
 }
@@ -117,8 +123,11 @@ const summaries = revisionCache(async (profile, range: RatingTimelineRange,
       )).orderBy(asc(interactionEvents.occurredAt)) ?? Promise.resolve([]),
   ]);
   const history = snapshot.history;
+  const communityComparisons = comparePersonalCommunityRatings(history.map(item => ({
+    mediaId: item.id, kind: item.kind, personalRating: item.state.rating, observations: item.communityRatings,
+  })));
   const watched = history.filter(item => item.state.watchCount > 0);
-  const rated = history.filter(item => item.state.rating !== null);
+  const rated = history.filter(item => isValidPersonalRating(item.state.rating));
   const averageRating = rated.length
     ? (rated.reduce((total, item) => total + (item.state.rating ?? 0), 0) / rated.length).toFixed(2)
     : '—';
@@ -129,8 +138,8 @@ const summaries = revisionCache(async (profile, range: RatingTimelineRange,
   })), range);
   const eventTotal = watched.reduce((n, item) => n + item.state.watchCount, 0);
   const rewatches = watched.reduce((n, item) => n + item.state.rewatchCount, 0);
-  const high = rated.filter(item => (item.state.rating ?? 0) >= 8);
-  const hero = high[0];
+  const high = rated.filter(item => isHighRated(item.state.rating));
+  const hero = high.find(item => item.kind === 'movie') ?? high[0] ?? rated[0];
   const replayViewings: ReplayViewing[] = viewingEvents.filter(event =>
     event.kind === 'watch_completed' || event.kind === 'rewatch_completed')
     .map(event => ({ kind: event.kind as ReplayViewing['kind'], occurredAt: event.occurredAt }));
@@ -139,10 +148,10 @@ const summaries = revisionCache(async (profile, range: RatingTimelineRange,
   })), replayViewings);
   const languageNames = new Intl.DisplayNames('en', { type: 'language', fallback: 'code' });
   const metrics: [string, string | number][] = [['Rated titles', rated.length], ['Average rating', averageRating],
-    ['Rated 8–10', high.length], ['Confirmed viewings', eventTotal], ['Rewatches', rewatches]];
+     ['High-rated titles', high.length], ['Confirmed viewings', eventTotal], ['Rewatches', rewatches]];
   return {
     heroId: hero?.id ?? null,
-    metrics, distribution: ratingDistribution(rated.map(item => ({
+    metrics, communityComparisons, distribution: ratingDistribution(rated.map(item => ({
       rating: item.state.rating, ratedAt: item.state.ratedAt, genres: item.genres ?? [],
     }))),
     monthly: ratedByMonth,

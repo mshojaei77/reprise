@@ -42,6 +42,29 @@ describe('IMDb import CLI validation', () => {
     expect(result.stderr).toContain('duplicate IMDb ID');
   });
 
+  it('requires a destructive confirmation for complete snapshot apply before database access', () => {
+    const result = run([
+      'import', '--profile', 'alice', '--mode', 'complete', '--apply',
+      '--operation-id', 'e4880fba-84f4-4c72-83aa-536d19f54301', '-',
+    ], `${header}\n`);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('--confirm-complete');
+    expect(result.stderr).not.toContain('Database connection is not configured');
+  });
+
+  it('requires a separate confirmation for exact mirroring before database access', () => {
+    const result = run([
+      'import', '--profile', 'alice', '--mode', 'complete', '--apply',
+      '--operation-id', 'e4880fba-84f4-4c72-83aa-536d19f54301',
+      '--confirm-complete', '--exact-mirror-local-only', '-',
+    ], `${header}\n`);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('--confirm-exact-mirror');
+    expect(result.stderr).not.toContain('Database connection is not configured');
+  });
+
   it('shows enrichment instructions without opening a database connection', () => {
     const result = spawnSync(process.execPath, [
       '--disable-warning=MODULE_TYPELESS_PACKAGE_JSON',

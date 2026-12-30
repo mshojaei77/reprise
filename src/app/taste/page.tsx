@@ -11,20 +11,32 @@ import { combinePreferenceOptions, initialPreferenceReview } from '@/lib/cinema/
 import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
 import { Hero, Panel, Shelf } from '@/components/cinema/ui';
 import { artworkFallbackSources } from '@/lib/providers/resolve-field';
-import { TastePreferenceEditor } from '@/components/cinema/taste-preference-editor';
+import { TastePreferenceEditor, TasteQuickControls } from '@/components/cinema/taste-preference-editor';
 import { textualTasteStatements } from '@/lib/cinema/textual-taste';
 import { activeTastePreferences } from '@/lib/cinema/taste-model';
+import { CommunityAlignment } from '@/components/cinema/community-alignment';
+import { comparePersonalCommunityRatings } from '@/lib/cinema/community-relative';
 
-export default async function Taste({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const profile = await activeProfile();
-  const params = await searchParams;
+export default function Taste({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  return <Suspense fallback={<TastePagePending />}><TasteContent searchParams={searchParams} /></Suspense>;
+}
+
+async function TasteContent({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const [profile, params] = await Promise.all([activeProfile(), searchParams]);
   const edit = params.edit === '1';
   return <main className="cinema-page">
-    <header className="page-heading"><span className="eyebrow">Your cinematic identity</span>
+    <header className="sr-only"><span>Your cinematic identity</span>
       <h1>Cinema DNA</h1></header>
     {profile ? <Suspense fallback={<div className="cinema-skeleton hero-skeleton" role="status" aria-label="Loading core interests" />}>
       <TastePortrait profile={profile} edit={edit} />
     </Suspense> : <Link className="cinema-button primary" href="/profile">Sign in</Link>}
+  </main>;
+}
+
+function TastePagePending() {
+  return <main className="cinema-page">
+    <header className="sr-only"><span>Your cinematic identity</span><h1>Cinema DNA</h1></header>
+    <div className="cinema-skeleton hero-skeleton" role="status" aria-label="Loading core interests" />
   </main>;
 }
 
@@ -71,13 +83,17 @@ async function TastePortrait({ profile, edit }: { profile: string; edit: boolean
     animeTheme: 'anime theme', animeDemographic: 'anime demographic',
   };
   const textualTaste = textualTasteStatements(taste, preferences);
+  const communityComparisons = comparePersonalCommunityRatings(history.map(item => ({
+    mediaId: item.id, kind: item.kind, personalRating: item.state.rating, observations: item.communityRatings,
+  })));
   const groups = [
     { title: 'Stories you enjoy', categories: new Set(['story-theme', 'narrative-pattern']) },
     { title: 'Worlds you return to', categories: new Set(['setting-world']) },
     { title: 'Characters you connect to', categories: new Set(['character-archetype']) },
   ];
   return <div className="taste-page-layout"><div className="taste-main-column">
-    <Hero title={summary} label="Your cinematic profile" image={heroImage} mediaId={heroTitle?.id} heading="h2" featured>
+    <Hero title="Your Personal Cinematic Identity" label="Cinema DNA" image={heroImage} mediaId={heroTitle?.id} heading="h2" featured>
+      <p>{summary}</p>
       <p>{suggested ? 'Review the suggested interests and make this profile yours.' : 'The stories, worlds, and characters that speak to you.'}</p>
       <Link className="cinema-button primary" href="/taste?edit=1"><FiSliders /> Shape your taste</Link>
     </Hero>
@@ -113,6 +129,7 @@ async function TastePortrait({ profile, edit }: { profile: string; edit: boolean
     })}
     <PeopleRail title={directors.label} role="director" people={directors.items} />
     <PeopleRail title={actors.label} role="actor" people={actors.items} />
+    <CommunityAlignment comparisons={communityComparisons} />
     <section>
       <div className="section-head"><h2>Patterns across your highly rated titles</h2></div>
       {evidenceInterests.length ? evidenceInterests.map(item => <details className="cinema-panel" key={`${item.dimension}:${item.value}`}>
@@ -151,11 +168,11 @@ async function TastePortrait({ profile, edit }: { profile: string; edit: boolean
     {edit ? <><TastePreferences profile={profile} />
       <Link className="cinema-text-link" href="/taste">Done editing</Link></> : <>
       <Panel title="Shape your taste">
-        <p>Refine recommendations without rewriting your ratings or viewing history.</p>
-        {selected.length ? <ul className="taste-refine-list">{selected.slice(0, 6).map(item =>
-          <li key={`${item.dimension}:${item.value}`}><strong>{item.value}</strong>
-            <Link href="/taste?edit=1" aria-label={`Edit ${item.value} preference`}>Adjust</Link></li>)}</ul>
-          : <p>No explicit preferences have been saved.</p>}
+        {suggested && <p className="cinema-meta">Suggested interests · awaiting your review</p>}
+        <p>Steer recommendations without rewriting your ratings or viewing history.</p>
+        {taste.positiveInterests.length ? <TasteQuickControls suggestions={taste.positiveInterests.slice(0, 4).map(item => ({
+          dimension: item.dimension, value: item.value,
+        }))} initial={preferences} /> : <p>No learned interests are ready for a quick adjustment.</p>}
         <Link className="cinema-button primary" href="/taste?edit=1"><FiSliders /> Edit interests</Link>
       </Panel>
       <Panel title="Signals and provenance">

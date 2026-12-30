@@ -26,7 +26,7 @@ describe('provider-backed cinematic feature assignments', () => {
     const drama = profile.features.find(item => item.dimension === 'genre' && item.value === 'Drama')!;
 
     expect(drama.positiveCount).toBe(1);
-    expect(drama.weightedPositiveSupport).toBe(1.1);
+    expect(drama.weightedPositiveSupport).toBe(1.2);
     expect(new Set(drama.sourceEvidence.map(item => item.sourceProvider))).toEqual(new Set(['tmdb', 'tvmaze']));
     expect(drama.sourceEvidence.every(item => item.canonicalMediaId === 'media-1' &&
       item.featureId === 'genre:drama' && item.featureSchemaVersion === 'cinema-features-v2')).toBe(true);

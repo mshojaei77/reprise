@@ -22,7 +22,10 @@ function decisionLabel(decision: Decision) {
   return 'Not confirmed';
 }
 
-export function HistoryImportControls({ provider, rows }: { provider: string; rows: ImportRow[] }) {
+export function HistoryImportControls({ provider, rows }: {
+  provider: string;
+  rows: ImportRow[];
+}) {
   const [result, submit, pending] = useActionState(reconcileHistoryImport, { message: '' } satisfies Feedback);
 
   return <form className="cinema-panel" action={submit}>
@@ -62,7 +65,7 @@ export function HistoryImportControls({ provider, rows }: { provider: string; ro
     </div>
     <p className="cinema-meta">“Keep ratings only” does not change any viewing history. Imported ratings and rating dates are never rewritten.</p>
     {result.message && <p className="cinema-feedback" role={result.error ? 'alert' : 'status'}>{result.message}</p>}
-  </form>;
+    </form>;
 }
 
 function UndoBatch({ batch, provider }: { batch: Batch; provider: string }) {

@@ -2,6 +2,7 @@ import 'server-only';
 import { sql } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
 import { rankHomeShelves, type HomeShelfEvidence, type HomeShelfKey } from './home-module-ranking';
+import { HIGH_RATED_THRESHOLD } from './rating-rules';
 
 export type DiscoveryMetrics = { impressions: number; opened: number; successful: number; repeated: number };
 
@@ -17,7 +18,8 @@ export async function discoveryMetrics(profile: string): Promise<DiscoveryMetric
       COUNT(*) FILTER (WHERE EXISTS (
         SELECT 1 FROM interaction_state state
         WHERE state.profile_id = recent.profile_id AND state.media_id = recent.media_id
-          AND state.rating >= 8 AND state.rated_at >= recent.presented_at
+          AND state.rating > ${HIGH_RATED_THRESHOLD}
+          AND coalesce(state.rating_updated_at, state.rated_at) >= recent.presented_at
       ))::int AS successful,
       GREATEST(COUNT(*) - COUNT(DISTINCT media_id), 0)::int AS repeated
     FROM recent
@@ -32,7 +34,8 @@ export async function homeShelfOrder(profile: string): Promise<HomeShelfKey[]> {
         SELECT 1 FROM interaction_state state
         WHERE state.profile_id = recommendation_exposures.profile_id
           AND state.media_id = recommendation_exposures.media_id
-          AND state.rating >= 8 AND state.rated_at >= recommendation_exposures.presented_at
+          AND state.rating > ${HIGH_RATED_THRESHOLD}
+          AND coalesce(state.rating_updated_at, state.rated_at) >= recommendation_exposures.presented_at
       ))::int AS successful
     FROM recommendation_exposures
     WHERE profile_id = ${profile}

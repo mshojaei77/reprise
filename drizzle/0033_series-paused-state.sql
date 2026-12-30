@@ -1,0 +1,1 @@
+ALTER TYPE "public"."interaction_kind" ADD VALUE 'watch_paused';

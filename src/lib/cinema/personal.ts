@@ -1,40 +1,59 @@
 import 'server-only';
+import { cache } from 'react';
 import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
 import {
-  collectionItems, collections, interactionEvents, interactionState, media, mediaProviderMetadata,
+  collectionFolders, collectionItems, collections, interactionEvents, interactionState, media, mediaProviderMetadata,
+  personalTopTen,
   personalHistoryConfirmationBatchItems, personalHistoryConfirmationBatches, personalHistoryImportDecisions,
   personalHistoryImports, personalRatingImports, localAccounts, profiles, tastePreferences,
 } from '@/lib/db/schema';
 import { usableFeature } from './rating-analysis';
 import { effectiveEvent, pageNumber, param, titleFilters, viewingKinds, type Params } from './catalog';
+import { communityRatingsForTitle } from './community-relative';
+import { HIGH_RATED_THRESHOLD } from './rating-rules';
 
 export const libraryTabs = {
-  all: 'All', watched: 'Watched', favorites: 'Favorites', watchlist: 'Watchlist', rated: 'Rated', rewatched: 'Rewatched',
+  all: 'All', watched: 'Watched', needsRating: 'Needs rating', favorites: 'Favorites',
+  watchlist: 'Watchlist', paused: 'Maybe later', rated: 'Rated', rewatched: 'Rewatched',
 } as const;
 export type LibraryTab = keyof typeof libraryTabs;
 
 const activeState = sql`(${interactionState.watchCount} > 0 OR ${interactionState.favorite} OR ${interactionState.liked}
   OR ${interactionState.watchlisted} OR ${interactionState.rating} IS NOT NULL OR ${interactionState.wantsToRewatch}
-  OR ${interactionState.wouldRecommend} OR ${interactionState.viewingStatus} IS NOT NULL)`;
+  OR ${interactionState.wouldRecommend} OR (${interactionState.viewingStatus} IS NOT NULL
+    AND ${interactionState.viewingStatus} <> 'paused'))`;
 const tabs = {
-  all: activeState, watched: sql`${interactionState.watchCount} > 0`, favorites: eq(interactionState.favorite, true),
-  watchlist: eq(interactionState.watchlisted, true), rated: isNotNull(interactionState.rating),
+  all: sql`(${activeState}) AND ${interactionState.viewingStatus} IS DISTINCT FROM 'paused'`,
+  watched: sql`${interactionState.watchCount} > 0`,
+  needsRating: sql`${interactionState.watchCount} > 0 AND ${interactionState.rating} IS NULL`,
+  favorites: eq(interactionState.favorite, true),
+  watchlist: sql`${interactionState.watchlisted} AND ${interactionState.viewingStatus} IS DISTINCT FROM 'paused'`,
+  paused: eq(interactionState.viewingStatus, 'paused'), rated: isNotNull(interactionState.rating),
   rewatched: sql`${interactionState.rewatchCount} > 0`,
 };
 
-export async function collectionList(profile?: string) {
+export const collectionList = cache(async function collectionList(profile?: string) {
   const db = getDatabase();
   return db && profile ? db.select({
     id: collections.id, name: collections.name, count: sql<number>`count(${collectionItems.mediaId})::int`,
     collectionType: collections.collectionType, pinned: collections.pinned,
+    folderId: collections.folderId, folderName: collectionFolders.name, folderPosition: collectionFolders.position,
     cover: sql<string | null>`(array_agg(${collectionItems.mediaId} ORDER BY ${collectionItems.position}))[1]`,
   }).from(collections).leftJoin(collectionItems, eq(collections.id, collectionItems.collectionId))
+    .leftJoin(collectionFolders, eq(collections.folderId, collectionFolders.id))
     .where(and(eq(collections.profileId, profile), eq(collections.archived, false), or(
       eq(collections.collectionType, 'manual'), eq(collections.collectionType, 'smart'),
       and(eq(collections.collectionType, 'mix'), eq(collections.pinned, true)),
-    ))).groupBy(collections.id)
-    .orderBy(desc(collections.pinned), asc(collections.name), collections.id) : [];
+    ))).groupBy(collections.id, collectionFolders.name, collectionFolders.position)
+    .orderBy(asc(collectionFolders.position), asc(collectionFolders.name), desc(collections.pinned), asc(collections.name), collections.id) : [];
+});
+
+export async function collectionFolderList(profile?: string) {
+  const db = getDatabase();
+  return db && profile ? db.select({ id: collectionFolders.id, name: collectionFolders.name, position: collectionFolders.position })
+    .from(collectionFolders).where(eq(collectionFolders.profileId, profile))
+    .orderBy(asc(collectionFolders.position), asc(collectionFolders.name), collectionFolders.id) : [];
 }
 
 export async function historyImport(profile: string | undefined, params: Params, deck = false) {
@@ -141,6 +160,16 @@ export async function library(profile: string | undefined, tab: LibraryTab, para
   const sort = param(params, 'sort');
   const year = param(params, 'added');
   const rating = param(params, 'rating');
+  const page = pageNumber(params);
+  const collectionId = param(params, 'collection', 64);
+  const collectionFilter = collectionId ? sql`EXISTS (
+    SELECT 1 FROM collection_items item
+    JOIN collections saved_collection ON saved_collection.id = item.collection_id
+    WHERE saved_collection.id = ${collectionId}
+      AND saved_collection.profile_id = ${profile}
+      AND saved_collection.collection_type = 'manual'
+      AND item.media_id = ${media.id}
+  )` : undefined;
   const [rows, [counts]] = await Promise.all([
     db.select({
       title: media,
@@ -158,9 +187,11 @@ export async function library(profile: string | undefined, tab: LibraryTab, para
         eq(mediaProviderMetadata.mediaId, media.id),
         eq(mediaProviderMetadata.provider, 'tmdb'),
       ))
-      .where(and(eq(interactionState.profileId, profile), tabs[tab], ...titleFilters(params, param(params, 'q')),
+      .where(and(eq(interactionState.profileId, profile), tabs[tab], collectionFilter,
+        ...titleFilters(params, param(params, 'q')),
         /^[1-9]\d{3}$/.test(year) ? sql`extract(year from ${added} AT TIME ZONE 'UTC') = ${Number(year)}` : undefined,
-        /^(?:[1-9]|10)$/.test(rating) ? gte(interactionState.rating, Number(rating)) : undefined))
+         /^(?:[1-9](?:\.\d+)?|10(?:\.0+)?)$/.test(rating)
+           ? gte(interactionState.rating, Number(rating)) : undefined))
        .orderBy(sort === 'title' ? asc(media.title)
          : sort === 'rating' ? sql`${interactionState.rating} DESC NULLS LAST`
          : sort === 'low' ? sql`${interactionState.rating} ASC NULLS LAST`
@@ -168,30 +199,81 @@ export async function library(profile: string | undefined, tab: LibraryTab, para
          : sort === 'released' ? sql`${media.releaseDate} DESC NULLS LAST`
          : sort === 'added' ? sql`${added} DESC NULLS LAST`
          : sql`coalesce(${interactionState.ratedAt}, ${interactionState.lastWatchedAt}) DESC NULLS LAST`, media.id)
-      .limit(25).offset((pageNumber(params) - 1) * 24)
+      .limit(sort === 'smart' ? 1000 : 25).offset(sort === 'smart' ? 0 : (page - 1) * 24)
        .then(items => items.map(({ title, state, posterUrl, backdropUrl, omdbPosterUrl, fanartPosterUrl, fanartBackdropUrl }) => ({
          title: { ...title, posterUrl, backdropUrl, omdbPosterUrl, fanartPosterUrl, fanartBackdropUrl }, state,
       }))),
     db.select({
-      all: sql<number>`count(*) FILTER (WHERE ${tabs.all})::int`,
-      watched: sql<number>`count(*) FILTER (WHERE ${tabs.watched})::int`,
+       all: sql<number>`count(*) FILTER (WHERE ${tabs.all})::int`,
+       watched: sql<number>`count(*) FILTER (WHERE ${tabs.watched})::int`,
+       needsRating: sql<number>`count(*) FILTER (WHERE ${tabs.needsRating})::int`,
       favorites: sql<number>`count(*) FILTER (WHERE ${tabs.favorites})::int`,
       watchlist: sql<number>`count(*) FILTER (WHERE ${tabs.watchlist})::int`,
+      paused: sql<number>`count(*) FILTER (WHERE ${tabs.paused})::int`,
       rated: sql<number>`count(*) FILTER (WHERE ${tabs.rated})::int`,
       rewatched: sql<number>`count(*) FILTER (WHERE ${tabs.rewatched})::int`,
       average: sql<number | null>`round(avg(${interactionState.rating})::numeric, 1)::float`,
-      high: sql<number>`count(*) FILTER (WHERE ${interactionState.rating} >= 8)::int`,
+       high: sql<number>`count(*) FILTER (WHERE ${interactionState.rating} > ${HIGH_RATED_THRESHOLD})::int`,
     }).from(interactionState).where(eq(interactionState.profileId, profile)),
   ]);
   return { rows, counts };
 }
 
+export async function upNextSeries(profile?: string, limit = 6) {
+  const db = getDatabase();
+  if (!db || !profile) return [];
+  const boundedLimit = Math.min(12, Math.max(1, Math.floor(limit)));
+  const rows = await db.select({
+    title: media,
+    state: interactionState,
+    posterUrl: sql<string | null>`${mediaProviderMetadata.payload}->>'posterUrl'`,
+    backdropUrl: sql<string | null>`${mediaProviderMetadata.payload}->>'backdropUrl'`,
+  }).from(interactionState).innerJoin(media, eq(interactionState.mediaId, media.id))
+    .leftJoin(mediaProviderMetadata, and(
+      eq(mediaProviderMetadata.mediaId, media.id),
+      eq(mediaProviderMetadata.provider, 'tmdb'),
+    )).where(and(
+      eq(interactionState.profileId, profile),
+      eq(interactionState.viewingStatus, 'started'),
+      eq(media.kind, 'series'),
+    )).orderBy(asc(media.title), media.id).limit(boundedLimit);
+  return rows.map(({ title, state, posterUrl, backdropUrl }) => ({
+    title: { ...title, posterUrl, backdropUrl }, state,
+  }));
+}
+
+export async function personalTopTenForProfile(profile?: string) {
+  const db = getDatabase();
+  return db && profile ? db.select({
+    mediaId: personalTopTen.mediaId, position: personalTopTen.position, rating: interactionState.rating,
+  }).from(personalTopTen).leftJoin(interactionState, and(
+    eq(interactionState.profileId, personalTopTen.profileId),
+    eq(interactionState.mediaId, personalTopTen.mediaId),
+  )).where(eq(personalTopTen.profileId, profile)).orderBy(asc(personalTopTen.position)) : [];
+}
+
+export async function personalTopTenCandidates(profile?: string) {
+  const db = getDatabase();
+  return db && profile ? db.select({
+    id: media.id, title: media.title, year: media.releaseYear, kind: media.kind,
+    rating: interactionState.rating,
+  }).from(interactionState).innerJoin(media, eq(interactionState.mediaId, media.id)).where(and(
+    eq(interactionState.profileId, profile), eq(interactionState.hidden, false), eq(interactionState.notInterested, false),
+    inArray(media.kind, ['movie', 'series']),
+    or(isNotNull(interactionState.rating), eq(interactionState.favorite, true), eq(interactionState.liked, true),
+      eq(interactionState.wouldRecommend, true)),
+  )).orderBy(desc(interactionState.rating), desc(interactionState.favorite), asc(media.title), media.id).limit(1000) : [];
+}
+
 export async function signals(profile?: string) {
   const db = getDatabase();
   if (!db || !profile) return [];
-  return db.select({
+  const rows = await db.select({
     id: media.id, title: media.title, kind: media.kind, releaseDate: media.releaseDate, releaseYear: media.releaseYear,
     runtimeMinutes: media.runtimeMinutes, sourceType: media.sourceType, language: media.language,
+    communityRating: media.communityRating, communityVotes: media.communityVotes,
+    communityRatingProvider: media.communityRatingProvider,
+    imdbRatingSnapshot: media.imdbRatingSnapshot, imdbVotesSnapshot: media.imdbVotesSnapshot,
     parentId: media.parentId, parentKind: media.parentKind,
     parentSeriesId: sql<string | null>`CASE
       WHEN ${media.kind} = 'series' THEN ${media.id}
@@ -225,6 +307,20 @@ export async function signals(profile?: string) {
       eq(mediaProviderMetadata.provider, 'tmdb'),
     ))
     .where(eq(interactionState.profileId, profile));
+  return rows.map(item => {
+    const omdb = item.omdbPayload && typeof item.omdbPayload === 'object' ? item.omdbPayload : {};
+    return { ...item, communityRatings: communityRatingsForTitle({
+      mediaId: item.id,
+      kind: item.kind,
+      communityRating: item.communityRating,
+      communityVotes: item.communityVotes,
+      communityRatingProvider: item.communityRatingProvider,
+      imdbRating: omdb.imdbRating,
+      imdbVotes: omdb.imdbVotes,
+      imdbRatingSnapshot: item.imdbRatingSnapshot,
+      imdbVotesSnapshot: item.imdbVotesSnapshot,
+    }) };
+  });
 }
 
 export async function explicitPreferences(profile?: string) {

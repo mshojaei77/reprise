@@ -1,11 +1,12 @@
 import Link from 'next/link';
-import type { ReactNode } from 'react';
+import { Suspense, type ReactNode } from 'react';
 import { FiStar } from 'react-icons/fi';
 import { artwork, type Params, type State, type Title } from '@/lib/cinema/catalog';
 import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 import { CardActions, type CardContext } from './card-actions';
 import { SafeImage } from './safe-image';
 import { titleFeatureFeedbackOptions } from '@/lib/cinema/feature-feedback';
+import { isValidPersonalRating } from '@/lib/cinema/rating-rules';
 
 export function Hero({ title, label, children, image, posterImage, logoImage, posterFallbackSources = [], backdropFallbackSources = [], logoFallbackSources = [], featured = false, id, mediaId, navigation, className = '', heading: Heading = 'h1' }: {
   title: string; label?: string; children?: ReactNode; image?: string | null; posterImage?: string | null;
@@ -61,7 +62,7 @@ export function RatingBadge({ title, state, prominent = false }: {
   state?: State | null;
   prominent?: boolean;
 }) {
-  const personal = state?.rating !== null && state?.rating !== undefined;
+  const personal = isValidPersonalRating(state?.rating);
   const value = personal ? state.rating : title.communityRating;
   if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return null;
   const provider = title.communityRatingProvider?.toLocaleUpperCase('en-US') || 'Community';
@@ -72,9 +73,15 @@ export function RatingBadge({ title, state, prominent = false }: {
 
 export function status(state?: State | null) {
   if (!state) return '';
-  return [state.favorite && 'Loved', state.liked && 'Liked', state.rewatchCount > 0 ? 'Rewatched' : state.watchCount > 0 && 'Watched',
+  const validRating = isValidPersonalRating(state.rating);
+  return [state.favorite && 'Loved', state.liked && 'Liked',
+    state.viewingStatus === 'abandoned' && validRating && state.rating! <= 4 ? 'Dropped'
+      : state.viewingStatus === 'paused' ? 'Paused'
+        : state.watchCount > 0 && !validRating ? 'Needs rating'
+          : state.viewingStatus === 'finished' ? 'Watched' : null,
+    state.rewatchCount > 0 && validRating ? 'Rewatched' : null,
     state.watchlisted && 'Watchlist', state.wantsToRewatch && 'Would rewatch', state.wouldRecommend && 'Would recommend',
-    state.rating !== null && `${state.rating}/10`].filter(Boolean).join(' · ');
+    validRating && `${state.rating}/10`].filter(Boolean).join(' · ');
 }
 
 export type Card = {
@@ -85,10 +92,17 @@ export type Card = {
 
 export async function MediaCard({ title, description, reason, href, state, showFeedback = true, context,
   exposureSurface, recommendationSource = 'personalized', generatedCollectionId, generatedCollectionType,
-  position = 0, wide = false }: Card & { wide?: boolean; position?: number }) {
-  const image = (wide ? await artwork(title.id, true) : null) ?? await artwork(title.id);
-  const providerImage = wide ? title.backdropUrl : title.posterUrl ?? title.backdropUrl;
-  const imageIsPosterFallback = wide && !image && !title.backdropUrl && Boolean(title.posterUrl);
+  position = 0, wide = false, eager = false }: Card & { wide?: boolean; position?: number; eager?: boolean }) {
+  const localBackdrop = wide ? await artwork(title.id, true) : null;
+  const providerBackdropExists = Boolean(title.backdropUrl || title.fanartBackdropUrl);
+  const image = localBackdrop ?? (wide && providerBackdropExists ? null : await artwork(title.id));
+  const providerImage = wide
+    ? title.backdropUrl ?? title.fanartBackdropUrl ?? title.posterUrl ?? title.omdbPosterUrl ?? title.fanartPosterUrl
+    : title.posterUrl ?? title.omdbPosterUrl ?? title.fanartPosterUrl ?? title.backdropUrl;
+  const imageIsPosterFallback = wide && !localBackdrop && !title.backdropUrl && !title.fanartBackdropUrl &&
+    Boolean(image || title.posterUrl || title.omdbPosterUrl || title.fanartPosterUrl);
+  const assetType = wide && !imageIsPosterFallback && Boolean(localBackdrop || title.backdropUrl || title.fanartBackdropUrl)
+    ? 'backdrop' as const : 'poster' as const;
   const year = title.releaseDate?.slice(0, 4) ?? title.releaseYear;
   const type = mediaTypeLabel(title);
   const source = image ?? providerImage;
@@ -97,25 +111,26 @@ export async function MediaCard({ title, description, reason, href, state, showF
     <Link className={`cinema-card-artwork${imageIsPosterFallback ? ' poster-fallback' : ''}`}
       href={href ?? `/catalog/${title.id}`} prefetch={false}
       aria-label={`View ${title.title}${year ? ` (${year})` : ''}`}>
-      {source ? <SafeImage alt="" src={source} mediaId={title.id} assetType={wide && title.backdropUrl ? 'backdrop' : 'poster'}
+      {source ? <SafeImage alt="" src={source} mediaId={title.id} assetType={assetType}
         queuePriority={wide ? 6 : 1}
-        fallbackSources={wide ? artworkFallbackSources('backdrop', [{ provider: 'fanart', source: title.fanartBackdropUrl }])
+        fallbackSources={assetType === 'backdrop'
+          ? artworkFallbackSources('backdrop', [{ provider: 'fanart', source: title.fanartBackdropUrl }])
           : artworkFallbackSources('poster', [{ provider: 'omdb', source: title.omdbPosterUrl }, { provider: 'fanart', source: title.fanartPosterUrl }])}
-        fallbackSrc={wide ? '/images/backdrop-fallback.svg' : undefined}
-        fill unoptimized sizes="(max-width: 460px) 45vw, 190px" />
+        fallbackSrc={assetType === 'backdrop' ? '/images/backdrop-fallback.svg' : undefined}
+        fill unoptimized loading={eager ? 'eager' : 'lazy'} sizes="(max-width: 460px) 45vw, 190px" />
         : <span className="placeholder-still" aria-hidden="true" />}
       <RatingBadge title={title} state={state} />
     </Link>
     <div className="cinema-card-copy">
       <h3><Link href={href ?? `/catalog/${title.id}`} prefetch={false} title={title.title}>{title.title}</Link></h3>
       <span className="cinema-meta">{[year, type].filter(Boolean).join(' · ')}</span>
-      {description && <p className="recommendation-reason">{description}</p>}
     </div>
   </>;
   return <article className={`cinema-card poster-card${wide ? ' landscape' : ' portrait'}`} data-tone={title.id.charCodeAt(0) % 4}>
-    {showFeedback ? <CardActions id={title.id} title={title.title} context={actionContext}
+    {showFeedback ? <CardActions id={title.id} title={title.title} kind={title.kind} context={actionContext}
       watched={Boolean(state?.watchCount)} saved={Boolean(state?.watchlisted)} revisit={Boolean(state?.wantsToRewatch)}
-      rating={state?.rating} tasteExcluded={state?.tasteExcluded} snoozedUntil={state?.snoozedUntil}
+      rating={state?.rating} ratingUpdatedAt={state?.ratingUpdatedAt} viewingStatus={state?.viewingStatus}
+      tasteExcluded={state?.tasteExcluded} snoozedUntil={state?.snoozedUntil}
       featureOptions={titleFeatureFeedbackOptions(title)}
       exposureSurface={exposureSurface ?? (actionContext === 'library' || actionContext === 'watchlist' ? undefined : 'discovery')}
       recommendationSource={recommendationSource} generatedCollectionId={generatedCollectionId}
@@ -124,13 +139,26 @@ export async function MediaCard({ title, description, reason, href, state, showF
   </article>;
 }
 
-export function Shelf({ title, items, caption, empty, wide = false }: {
-  title: string; items: Card[]; caption?: string; empty?: string; wide?: boolean;
+function MediaCardSkeleton({ wide }: { wide: boolean }) {
+  return <article aria-hidden="true" className={`cinema-card poster-card${wide ? ' landscape' : ' portrait'}`}>
+    <div className="cinema-card-artwork cinema-skeleton" />
+    <div className="cinema-card-copy">
+      <span className="cinema-skeleton" style={{ display: 'block', width: '78%', height: '1rem' }} />
+      <span className="cinema-skeleton" style={{ display: 'block', width: '56%', height: '.75rem' }} />
+    </div>
+  </article>;
+}
+
+export function Shelf({ title, items, caption, empty, wide = false, eagerCount = 0 }: {
+  title: string; items: Card[]; caption?: string; empty?: string; wide?: boolean; eagerCount?: number;
 }) {
   const exposureSurface = `shelf_${title.toLocaleLowerCase('en-US').replace(/[^a-z0-9]+/g, '_').slice(0, 60)}`;
   return <section><div className="section-head"><h2>{title}</h2>{caption && <p>{caption}</p>}</div>
     {items.length ? <div className={`cinema-shelf${wide ? ' wide-shelf' : ''}`}>{items.map((item, position) =>
-      <MediaCard key={item.title.id} {...item} exposureSurface={item.exposureSurface ?? exposureSurface} position={position} wide={wide} />)}</div>
+      <Suspense key={item.title.id} fallback={<MediaCardSkeleton wide={wide} />}>
+        <MediaCard {...item} exposureSurface={item.exposureSurface ?? exposureSurface} position={position} wide={wide}
+          eager={position < Math.max(0, eagerCount)} />
+      </Suspense>)}</div>
       : empty && <Empty><p>{empty}</p></Empty>}
   </section>;
 }

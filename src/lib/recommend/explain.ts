@@ -30,7 +30,7 @@ export function shortReason(context: ShortReasonContext) {
   if (isAnime(context) && animeEvidence && !/anime|animation/i.test(value)) {
     return 'Different lane: anime appears in your positive ratings';
   }
-  if (seed && context.seedRating !== null && context.seedRating !== undefined && context.seedRating >= 7) {
+  if (seed && isHighRated(context.seedRating)) {
     return `Because you rated “${seed}” ${context.seedRating}/10`;
   }
   if (seed && context.seedFavorite) return `Because “${seed}” is a favorite`;
@@ -50,3 +50,4 @@ export function shortReason(context: ShortReasonContext) {
   if (value && ['theme', 'combination'].includes(dimension)) return `Matches your ${value} stories`;
   return 'Picked from your taste profile';
 }
+import { isHighRated } from '../cinema/rating-rules';

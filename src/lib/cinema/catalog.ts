@@ -115,9 +115,29 @@ export async function logoArtwork(id: string) {
   return profile ? selectedArtworkForProfile(profile, id, 'logo') : null;
 }
 
+const titleSetCache = new Map<string, { expiresAt: number; value: Promise<Map<string, Title>> }>();
+const titleSetCacheTtlMs = 30_000;
+
 export async function titlesById(ids: string[]) {
+  const validIds = validTitleIds(ids).sort();
+  if (!validIds.length) return new Map<string, Title>();
+  const key = validIds.join(',');
+  const previous = titleSetCache.get(key);
+  if (previous && previous.expiresAt > Date.now()) {
+    titleSetCache.delete(key);
+    titleSetCache.set(key, previous);
+    return previous.value;
+  }
+  if (previous) titleSetCache.delete(key);
+  const entry = { expiresAt: Date.now() + titleSetCacheTtlMs, value: loadTitlesById(validIds) };
+  titleSetCache.set(key, entry);
+  if (titleSetCache.size > 24) titleSetCache.delete(titleSetCache.keys().next().value!);
+  void entry.value.catch(() => { if (titleSetCache.get(key) === entry) titleSetCache.delete(key); });
+  return entry.value;
+}
+
+async function loadTitlesById(validIds: string[]) {
   const db = getDatabase();
-  const validIds = validTitleIds(ids);
   const items = db && validIds.length ? await db.select({
     title: media,
     posterUrl: sql<string | null>`${mediaProviderMetadata.payload}->>'posterUrl'`,
@@ -210,7 +230,8 @@ export async function browseTitles(
     sql`btrim(${media.title}) <> '' AND upper(btrim(${media.title})) <> 'NULL'`,
     !query && profile ? sql`NOT EXISTS (
       SELECT 1 FROM interaction_state s WHERE s.profile_id = ${profile} AND s.media_id = ${media.id}
-        AND (s.rating IS NOT NULL OR s.watch_count > 0 OR s.watchlisted OR s.hidden OR s.not_interested)
+        AND (s.rating IS NOT NULL OR s.watch_count > 0 OR s.watchlisted OR s.hidden OR s.not_interested
+          OR s.viewing_status IS NOT NULL)
     )` : undefined,
     ...titleFilters(params, vector ? '' : query),
   ];
@@ -290,14 +311,14 @@ export async function hiddenGems(profile?: string) {
     gte(media.communityVotes, 25), lte(media.communityVotes, 500),
       profile ? sql`NOT EXISTS (SELECT 1 FROM interaction_state s WHERE s.profile_id = ${profile}
         AND s.media_id = ${media.id} AND (s.rating IS NOT NULL OR s.watch_count > 0
-          OR s.watchlisted OR s.hidden OR s.not_interested))` : undefined,
+          OR s.watchlisted OR s.hidden OR s.not_interested OR s.viewing_status IS NOT NULL))` : undefined,
   )).orderBy(desc(media.communityRating), desc(media.communityVotes), media.id).limit(6);
   const mapped = rows.map(({ title, posterUrl, backdropUrl, omdbPosterUrl }) => ({ ...title, posterUrl, backdropUrl, omdbPosterUrl }));
   const enriched = await attachArtworkAlternatives(mapped);
   return enriched.filter(title => isDisplayableCatalogTitle(title.title));
 }
 
-export const viewingKinds = ['watch_completed', 'rewatch_completed'] as const;
+export const viewingKinds = ['watch_completed', 'rewatch_completed', 'episode_completed'] as const;
 export const effectiveEvent = sql`NOT EXISTS (
   SELECT 1 FROM interaction_events undo WHERE undo.reverts_event_id = ${interactionEvents.id}
 )`;

@@ -77,4 +77,13 @@ describe('validateImdbCsv', () => {
   it('requires the complete IMDb export schema', () => {
     expect(() => validateImdbCsv('Const,Title\n')).toThrow(/missing columns/i);
   });
+
+  it('accepts a structurally valid empty export for an explicit complete-snapshot removal', () => {
+    const result = validateImdbCsv(`${header}\n`);
+    expect(result.rows).toEqual([]);
+    expect(result.summary).toMatchObject({
+      total: 0, validated: 0, uniqueImdbIds: 0, averageRating: null, medianRating: null,
+      earliestRatingDate: null, latestRatingDate: null,
+    });
+  });
 });

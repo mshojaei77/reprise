@@ -1,14 +1,25 @@
 {
   "name": "watchify",
-  "description": "Watchify — Cinema, tuned to you. Discover your next favorite.",
-  "version": "0.1.0",
+  "description": "Self-hosted movie, TV, and anime tracking with personalized cinematic discovery.",
+  "version": "0.1.0-beta.1",
   "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mshojaei77/watchify.git"
+  },
+  "homepage": "https://github.com/mshojaei77/watchify#readme",
+  "bugs": {
+    "url": "https://github.com/mshojaei77/watchify/issues"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "mcp:stdio": "node deploy/watchify-mcp.mjs",
     "perf:routes": "node benchmarks/http-route-sweep.mjs",
     "perf:routes:local": "powershell -NoProfile -File benchmarks/run-http-route-sweep.ps1",
     "db:generate": "drizzle-kit generate",

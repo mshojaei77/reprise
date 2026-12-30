@@ -6,11 +6,11 @@ import { SafeImage } from '@/components/cinema/safe-image';
 import { CardActions } from '@/components/cinema/card-actions';
 import { PeopleRail } from '@/components/cinema/people-rail';
 import { activeProfile } from '@/lib/local-session';
-import { activity, artwork, param, titlesById, type Params, type Title } from '@/lib/cinema/catalog';
+import { activity, artwork, param, titlesById, type Params } from '@/lib/cinema/catalog';
 import { personalMatches } from '@/lib/cinema/discovery';
 import { displayPeople, personalPeople } from '@/lib/cinema/people';
 import { tasteSnapshot } from '@/lib/cinema/profile-snapshot';
-import { revisitCandidates } from '@/lib/cinema/revisit';
+import { upNextSeries } from '@/lib/cinema/personal';
 import { RatingBadge } from '@/components/cinema/ui';
 import { artworkFallbackSources } from '@/lib/providers/resolve-field';
 import { MixCovers } from '@/components/cinema/mix-covers';
@@ -27,11 +27,10 @@ export default async function Home({ searchParams }: { searchParams: Promise<Par
           <Suspense fallback={<div className="cinema-skeleton hero-skeleton" aria-label="Loading your picks" role="status" />}>
             <NextWatch profile={profile} params={params} />
           </Suspense>
-          <Suspense fallback={null}><HomeArchive profile={profile} /></Suspense>
         </div>
-        <Suspense fallback={<aside className="home-taste-sidebar cinema-skeleton" aria-label="Loading your taste" />}>
+        <details className="home-insights"><summary>Explore your Cinema DNA</summary><Suspense fallback={null}>
           <HomeTasteSidebar profile={profile} />
-        </Suspense>
+        </Suspense></details>
       </div>
     </> : <Hero featured title="Discover your next favorite." label="Your personal cinema">
       <Link className="cinema-button primary" href="/discover">Discover films and series</Link>
@@ -47,8 +46,9 @@ async function NextWatch({ profile, params }: { profile: string; params: Params 
     ? requestedMinutes : null;
   const exploration = param(params, 'explore') === 'more' ? 'more' : 'familiar';
   const intentActive = Boolean(kind || mood || minutes || param(params, 'explore'));
-  const [matches, shelfOrder, snapshot] = await Promise.all([
+  const [matches, shelfOrder, snapshot, upNext] = await Promise.all([
     personalMatches(profile, intentActive ? 120 : 18), homeShelfOrder(profile), tasteSnapshot(profile),
+    kind === 'series' || kind === 'anime' ? upNextSeries(profile, 3) : Promise.resolve([]),
   ]);
   const titles = await titlesById(matches.map(match => match.id));
   const eligible = filterSessionCandidates(matches.flatMap(match => {
@@ -89,21 +89,19 @@ async function NextWatch({ profile, params }: { profile: string; params: Params 
   const carouselNavigation = picks.length > 1 ? <nav className="hero-carousel-controls" aria-label="Tonight’s pick carousel">
     <Link className="hero-carousel-arrow" href={hrefWith('/', params, { pick: String((featuredIndex + picks.length - 1) % picks.length) })}
       aria-label="Previous pick" title="Previous pick"><FiChevronLeft aria-hidden="true" /></Link>
-    <span className="hero-carousel-dots" aria-label={`Pick ${featuredIndex + 1} of ${picks.length}`}>
-      {picks.map((pick, index) => <Link key={pick.title.id} href={hrefWith('/', params, { pick: String(index) })}
-        className={index === featuredIndex ? 'active' : ''} aria-current={index === featuredIndex ? 'true' : undefined}
-        aria-label={`Show ${pick.title.title}`} title={pick.title.title} />)}
-    </span>
+    <span className="hero-carousel-position" aria-live="polite">{featuredIndex + 1} / {picks.length}</span>
     <Link className="hero-carousel-arrow" href={hrefWith('/', params, { pick: String((featuredIndex + 1) % picks.length) })}
       aria-label="Next pick" title="Next pick"><FiChevronRight aria-hidden="true" /></Link>
   </nav> : null;
+  const madeForYou = <Shelf title="Made for your taste" items={primaryShelf} eagerCount={8} />;
+  const explore = <Shelf title="Explore another side of your taste" items={explorationItems} wide />;
+  const personalizedFirst = shelfOrder[0] === 'recommendations';
   return <>
     {featured ? <Hero title={featured.title.title} label={intentActive ? 'Tonight’s Mix · Your cinema' : 'Tonight’s pick'} featured mediaId={featured.title.id}
       image={heroBackdrop ?? featured.title.backdropUrl ?? heroBackdropFallbacks.find(Boolean) ?? '/images/backdrop-fallback.svg'}
       posterImage={heroPoster ?? featured.title.posterUrl ?? heroPosterFallbacks.find(Boolean) ?? '/images/poster-fallback.svg'}
       navigation={carouselNavigation} posterFallbackSources={heroPosterFallbacks} backdropFallbackSources={heroBackdropFallbacks}>
       <p className="cinema-meta">{metadata(featured.title)}</p>
-      <p className="hero-reason">{featured.description}</p>
       <RatingBadge title={featured.title} prominent />
       <div className="cinema-row">
         <Link className="cinema-button primary" href={`/catalog/${featured.title.id}`} prefetch={false}>Explore title</Link>
@@ -116,6 +114,11 @@ async function NextWatch({ profile, params }: { profile: string; params: Params 
         {intentActive ? 'Clear session intent' : 'Explore the catalog'}
       </Link>
     </Hero>}
+    {personalizedFirst ? madeForYou : explore}
+    {upNext.length > 0 && <Shelf title="Up Next" caption="Series you chose to keep watching."
+      items={upNext.map(({ title, state }) => ({ title, state, context: 'watchlist' as const }))} />}
+    <Suspense fallback={null}><MixCovers profile={profile} limit={6} /></Suspense>
+    <Suspense fallback={null}><HomeArchive profile={profile} /></Suspense>
     <details className="cinema-panel session-intent" open={intentActive}>
       <summary>Set tonight’s mood, time and format</summary>
       <p>These filters only shape this session. They do not change your saved Cinema DNA.</p>
@@ -133,31 +136,23 @@ async function NextWatch({ profile, params }: { profile: string; params: Params 
         <button className="cinema-button primary" type="submit">Tune tonight’s mix</button>
       </form>
     </details>
-    <Suspense fallback={null}><MixCovers profile={profile} /></Suspense>
+
     {storyShelf.length >= 2 && <Shelf title={`Because you return to ${favoriteStory?.displayLabel}`} caption="More from a recurring story interest in your ratings."
       items={storyShelf} />}
-    {shelfOrder.map(section => section === 'recommendations'
-      ? <Shelf key={section} title="Discover your next favorite" items={primaryShelf} />
-      : <Shelf key={section} title="Explore another side of your taste" items={explorationItems} wide />)}
+    {personalizedFirst ? explore : madeForYou}
   </>;
 }
 
 async function HomeArchive({ profile }: { profile: string }) {
-  const [revisits, recent, snapshot] = await Promise.all([revisitCandidates(profile, 6), activity(profile, 5), tasteSnapshot(profile)]);
-  const topRated = snapshot.history.filter(item => item.state.rating !== null)
-    .sort((a, b) => (b.state.rating ?? 0) - (a.state.rating ?? 0) ||
-      (b.state.ratedAt?.getTime() ?? 0) - (a.state.ratedAt?.getTime() ?? 0) || a.title.localeCompare(b.title)).slice(0, 10);
-  const titles = await titlesById([...revisits.map(item => item.id), ...recent.map(item => item.title.id), ...topRated.map(item => item.id)]);
+  const [recent, people] = await Promise.all([
+    activity(profile, 5), personalPeople(profile),
+  ]);
+  const directors = displayPeople(people.directors);
+  const actors = displayPeople(people.actors);
+  const titles = await titlesById(recent.map(item => item.title.id));
   return <>
-    {revisits.length > 0 && <><Shelf title="Worth a second time" caption="Rated favorites that may deserve a revisit."
-      items={revisits.flatMap(item => {
-        const title = titles.get(item.id);
-        return title ? [{ title, state: item.state, context: 'rewatch' as const }] : [];
-      })} /><Link className="cinema-text-link" href="/rewatches">See revisit picks</Link></>}
-    {topRated.length > 0 && <TopTen items={topRated.flatMap(item => {
-      const title = titles.get(item.id);
-      return title ? [{ title, rating: item.state.rating }] : [];
-    })} />}
+    <PeopleRail title={directors.label} role="director" people={directors.items} />
+    <PeopleRail title={actors.label} role="actor" people={actors.items} />
     {recent.length > 0 && <section><div className="section-head"><h2>Recent activity</h2>
       <Link href="/diary?scope=activity">See all activity</Link></div>
       <ul className="recent-cards">{await Promise.all(recent.map(async ({ event, title }) => {
@@ -178,20 +173,6 @@ async function HomeArchive({ profile }: { profile: string }) {
         </Link></li>;
       }))}</ul></section>}
   </>;
-}
-
-async function TopTen({ items }: { items: Array<{ title: Title; rating: number | null }> }) {
-  const ranked = await Promise.all(items.map(async item => ({ ...item, image: await artwork(item.title.id) ?? item.title.posterUrl ?? null })));
-  return <section className="top-ten-section">
-    <div className="section-head"><div><h2>Your Top 10</h2><p>Suggested order from saved ratings; this is not a custom ranking.</p></div>
-      <Link href="/library?tab=rated&sort=rating">Review ratings</Link></div>
-    <ol className="top-ten-list">{ranked.map((item, index) => <li key={item.title.id}>
-      <span className="top-ten-rank" aria-hidden="true">{index + 1}</span>
-      <Link href={`/catalog/${item.title.id}`} aria-label={`${item.title.title}, suggested rank ${index + 1}, rated ${item.rating ?? 'unrated'}`}>
-        {item.image && <SafeImage alt="" src={item.image} mediaId={item.title.id} assetType="poster" fill unoptimized sizes="84px" loading="lazy" />}
-      </Link>
-    </li>)}</ol>
-  </section>;
 }
 
 async function HomeTasteSidebar({ profile }: { profile: string }) {

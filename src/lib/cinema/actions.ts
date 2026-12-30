@@ -2,16 +2,18 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
-import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { getDatabase } from '@/lib/db/connection';
 import { appendInteractions, appendInteractionsInTransaction } from '@/lib/db/interactions';
 import {
   artworkSelections, collections, collectionItems, creatorFollows, generatedCollectionExclusions,
-  interactionEvents, media, personalHistoryConfirmationBatchItems,
+  interactionEvents, interactionState, media, personalHistoryConfirmationBatchItems,
   mediaIdentifiers, mediaProviderMetadata, personalHistoryConfirmationBatches, personalHistoryImportDecisions,
+  ratingSyncAcknowledgements,
   profileBlendInvites, profileBlends, recommendationExposures,
+  movieNightVotes,
   personalHistoryImports, personalRatingImports, profiles,
-  tastePreferences,
+  collectionFolders, personalTopTen, tastePreferences,
 } from '@/lib/db/schema';
 import { activeProfile } from '@/lib/local-session';
 import { normalizeArtworkSource } from '@/lib/media/artwork-source';
@@ -20,6 +22,8 @@ import { titleFeatureFeedbackOptions } from './feature-feedback';
 import { TASTE_PROFILE_VERSION } from './taste-model';
 import { EMBEDDING_REVISION } from '@/lib/recommender-model';
 import { catalogFacets, effectiveEvent, UUID, viewingKinds } from './catalog';
+import { isValidPersonalRating, parsePersonalRating } from './rating-rules';
+import { InteractionInvariantError } from '@/lib/db/interaction-invariants';
 import { parseSmartWatchlistPrompt } from './smart-watchlist-parser';
 import { refreshSmartWatchlist, resolveSmartWatchlistSeed } from './smart-watchlists';
 import { creatorNameKey } from './creators';
@@ -28,9 +32,21 @@ import {
   historyConfirmations, historyDecisionChanges, historyUndoItems, type HistoryImportDecision,
 } from './history-import-state';
 
-export type Feedback = { message: string; error?: boolean; undoEventId?: string; batchId?: string; shareCode?: string };
+export type Feedback = {
+  message: string;
+  error?: boolean;
+  undoEventId?: string;
+  undoMutationId?: string;
+  changed?: boolean;
+  savedRating?: number | null;
+  ratingUpdatedAt?: string | null;
+  batchId?: string;
+  shareCode?: string;
+};
 type EventInput = Parameters<typeof appendInteractions>[2][number];
 type TastePreferenceInput = typeof tastePreferences.$inferInsert;
+type InteractionTransaction = Parameters<Parameters<NonNullable<ReturnType<typeof getDatabase>>['transaction']>[0]>[0];
+type CurrentInteraction = typeof interactionState.$inferSelect | undefined;
 const preferenceDimensions = new Set(['genre', 'subgenre', 'theme', 'combination', 'mediaType', 'language', 'era', 'creator']);
 const preferenceStates = new Set(['strong', 'interested', 'neutral', 'less', 'excluded']);
 const preferenceHorizons = new Set(['long_term', 'aspirational', 'temporary']);
@@ -49,6 +65,60 @@ const signalEvents = {
 function field(form: FormData, key: string) {
   const value = form.get(key);
   return typeof value === 'string' ? value.trim() : '';
+}
+
+function currentRating(state: CurrentInteraction) {
+  return isValidPersonalRating(state?.rating) ? state.rating : null;
+}
+
+function currentRatingVersion(state: CurrentInteraction) {
+  return {
+    rating: currentRating(state),
+    updatedAt: state?.ratingUpdatedAt?.toISOString() ?? null,
+  };
+}
+
+function ratingEvent(
+  mediaId: string,
+  rating: number,
+  previous: CurrentInteraction,
+  source: string,
+  occurredAt: Date,
+  idempotencyKey: string = randomUUID(),
+  extraContext: Record<string, unknown> = {},
+): EventInput {
+  const previousRating = currentRating(previous);
+  return {
+    mediaId,
+    kind: previousRating === null ? 'rating_submitted' : 'rating_updated',
+    occurredAt,
+    idempotencyKey,
+    source,
+    context: {
+      rating,
+      ratingDate: previous?.ratedAt?.toISOString().slice(0, 10) ?? occurredAt.toISOString().slice(0, 10),
+      previousRating,
+      previousRatedAt: previous?.ratedAt?.toISOString() ?? null,
+      previousRatingSource: previous?.ratingSource ?? null,
+      ...extraContext,
+    },
+  };
+}
+
+async function lockInteractionState(tx: InteractionTransaction, profileId: string, mediaId: string) {
+  const [state] = await tx.select().from(interactionState).where(and(
+    eq(interactionState.profileId, profileId), eq(interactionState.mediaId, mediaId),
+  )).for('update');
+  return state;
+}
+
+function versionMatches(
+  state: CurrentInteraction,
+  expectedRating: number | null,
+  expectedUpdatedAt: string | null,
+) {
+  const actual = currentRatingVersion(state);
+  return actual.rating === expectedRating && actual.updatedAt === expectedUpdatedAt;
 }
 
 function selectedImportIds(form: FormData) {
@@ -332,41 +402,597 @@ export async function saveCardFeedback(id: string, name: string, value: string, 
   return persistInteraction(form, false);
 }
 
+export async function savePersonalRating(
+  mediaId: string,
+  ratingInput: unknown,
+  expectedRating: number | null,
+  expectedUpdatedAt: string | null,
+): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const rating = parsePersonalRating(typeof ratingInput === 'number' ? String(ratingInput) : ratingInput);
+  if (!profile || !db) return { message: 'Sign in to save your rating.', error: true };
+  if (!UUID.test(mediaId) || rating === null ||
+      (expectedRating !== null && !isValidPersonalRating(expectedRating)) ||
+      (expectedUpdatedAt !== null && !Number.isFinite(Date.parse(expectedUpdatedAt)))) {
+    return { message: 'Choose a valid rating from 1 to 10.', error: true };
+  }
+
+  try {
+    const result = await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      const [title] = await tx.select({ kind: media.kind }).from(media).where(eq(media.id, mediaId)).limit(1);
+      if (!title) return { message: 'This title is no longer available.', error: true };
+      const previous = await lockInteractionState(tx, profile, mediaId);
+      if (!versionMatches(previous, expectedRating, expectedUpdatedAt)) {
+        return { message: 'This rating changed elsewhere. Refresh before editing it again.', error: true };
+      }
+      if (currentRating(previous) === rating) return {
+        message: 'Your rating is already saved.',
+        changed: false,
+        savedRating: rating,
+        ratingUpdatedAt: previous?.ratingUpdatedAt?.toISOString() ?? null,
+      };
+      const mutationId = randomUUID();
+      const mutationEvents: EventInput[] = [];
+      if (title.kind === 'series' && previous?.viewingStatus === 'abandoned' && rating > 4) {
+        mutationEvents.push({
+          mediaId,
+          kind: 'watch_status_removed',
+          occurredAt: new Date(),
+          idempotencyKey: randomUUID(),
+          source: 'cinema-rating-editor',
+          context: { reason: 'rating-no-longer-matches-dropped-status', mutationId },
+        });
+      }
+      mutationEvents.push(ratingEvent(mediaId, rating, previous, 'cinema-rating-editor', new Date(),
+        randomUUID(), { mutationId }));
+      await appendInteractionsInTransaction(tx, profile, mutationEvents);
+      const [saved] = await tx.select({
+        rating: interactionState.rating, ratingUpdatedAt: interactionState.ratingUpdatedAt,
+      }).from(interactionState).where(and(
+        eq(interactionState.profileId, profile), eq(interactionState.mediaId, mediaId),
+      ));
+      return {
+        message: previous?.viewingStatus === 'abandoned' && rating > 4
+          ? 'Rating saved. The series is no longer marked dropped.'
+          : 'Rating saved.',
+        changed: true,
+        undoMutationId: mutationId,
+        savedRating: saved?.rating ?? null,
+        ratingUpdatedAt: saved?.ratingUpdatedAt?.toISOString() ?? null,
+      };
+    });
+    if (!result.error && result.changed) {
+      requestRecommendationRefresh(profile);
+      revalidatePath('/', 'layout');
+    }
+    return result;
+  } catch (error) {
+    if (error instanceof InteractionInvariantError) return { message: error.message, error: true };
+    return { message: 'Could not save your rating. Refresh and try again.', error: true };
+  }
+}
+
+export async function confirmTitleWatched(
+  mediaId: string,
+  ratingInput: unknown,
+  expectedRating: number | null,
+  expectedUpdatedAt: string | null,
+  classification: 'watched' | 'rewatched' = 'watched',
+): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const selectedRating = ratingInput === null || ratingInput === undefined || ratingInput === ''
+    ? null
+    : parsePersonalRating(typeof ratingInput === 'number' ? String(ratingInput) : ratingInput);
+  if (!profile || !db) return { message: 'Sign in to confirm this viewing.', error: true };
+  if (!UUID.test(mediaId) || !['watched', 'rewatched'].includes(classification) ||
+      (ratingInput != null && ratingInput !== '' && selectedRating === null) ||
+      (expectedRating !== null && !isValidPersonalRating(expectedRating)) ||
+      (expectedUpdatedAt !== null && !Number.isFinite(Date.parse(expectedUpdatedAt)))) {
+    return { message: 'Choose a valid rating from 1 to 10.', error: true };
+  }
+  const mutationId = randomUUID();
+
+  try {
+    const hasRating = await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      const [title] = await tx.select({ kind: media.kind }).from(media).where(eq(media.id, mediaId)).limit(1);
+      if (!title) throw new InteractionInvariantError('This title is no longer available.');
+      const previous = await lockInteractionState(tx, profile, mediaId);
+      if (!versionMatches(previous, expectedRating, expectedUpdatedAt)) {
+        throw new InteractionInvariantError('This title changed elsewhere. Refresh before confirming it.');
+      }
+      const rating = currentRating(previous);
+      if (classification === 'watched' && rating === null && selectedRating === null) {
+        throw new InteractionInvariantError('Add a personal rating before marking a title Watched.');
+      }
+      const events: EventInput[] = [];
+      const now = new Date();
+      if (selectedRating !== null && selectedRating !== rating) {
+        events.push(ratingEvent(mediaId, selectedRating, previous, 'watched-confirmation', now,
+          randomUUID(), { mutationId }));
+      }
+      events.push(classification === 'rewatched' ? {
+        mediaId,
+        kind: 'rewatch_completed',
+        occurredAt: now,
+        idempotencyKey: randomUUID(),
+        source: 'watched-confirmation',
+        context: { mutationId, viewingDateKnown: true, confirmedFrom: 'rewatch-confirmation' },
+      } : {
+        mediaId,
+        kind: 'watch_date_unknown',
+        occurredAt: now,
+        idempotencyKey: randomUUID(),
+        source: 'watched-confirmation',
+        context: { mutationId, viewingDateKnown: false, confirmedFrom: 'watched-confirmation' },
+      });
+      if (previous?.watchlisted) events.push({
+        mediaId,
+        kind: 'watchlist_removed',
+        occurredAt: now,
+        idempotencyKey: randomUUID(),
+        source: 'watched-confirmation',
+        context: { mutationId, reason: 'title-marked-watched' },
+      });
+      await appendInteractionsInTransaction(tx, profile, events);
+      return rating !== null || selectedRating !== null;
+    });
+    requestRecommendationRefresh(profile);
+    revalidatePath('/', 'layout');
+    return {
+      message: classification === 'rewatched'
+        ? hasRating ? 'Rating saved and rewatch recorded.' : 'Rewatch recorded without changing your rating.'
+        : hasRating ? 'Rating saved and title marked watched.' : 'Title marked watched. You can rate it later.',
+      undoMutationId: mutationId,
+    };
+  } catch (error) {
+    if (error instanceof InteractionInvariantError) return { message: error.message, error: true };
+    return { message: 'Could not confirm this viewing. No changes were saved.', error: true };
+  }
+}
+
+export async function confirmSeriesDropped(
+  mediaId: string,
+  ratingInput: unknown,
+  expectedRating: number | null,
+  expectedUpdatedAt: string | null,
+): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const selectedRating = ratingInput === null || ratingInput === undefined || ratingInput === ''
+    ? null
+    : parsePersonalRating(typeof ratingInput === 'number' ? String(ratingInput) : ratingInput);
+  if (!profile || !db) return { message: 'Sign in to update this series.', error: true };
+  if (!UUID.test(mediaId) || (ratingInput != null && ratingInput !== '' && selectedRating === null) ||
+      (expectedRating !== null && !isValidPersonalRating(expectedRating)) ||
+      (expectedUpdatedAt !== null && !Number.isFinite(Date.parse(expectedUpdatedAt)))) {
+    return { message: 'Choose a series rating from 1 to 4.', error: true };
+  }
+  const mutationId = randomUUID();
+  try {
+    await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      const [title] = await tx.select({ kind: media.kind }).from(media).where(eq(media.id, mediaId)).limit(1);
+      if (title?.kind !== 'series') throw new InteractionInvariantError('Only a series can be marked dropped.');
+      const previous = await lockInteractionState(tx, profile, mediaId);
+      if (!versionMatches(previous, expectedRating, expectedUpdatedAt)) {
+        throw new InteractionInvariantError('This series changed elsewhere. Refresh before updating it.');
+      }
+      const rating = selectedRating ?? currentRating(previous);
+      if (!isValidPersonalRating(rating) || rating > 4) {
+        throw new InteractionInvariantError('A dropped series requires an overall rating from 1 to 4.');
+      }
+      const now = new Date();
+      const events: EventInput[] = [];
+      if (currentRating(previous) !== rating) {
+        events.push(ratingEvent(mediaId, rating, previous, 'watched-confirmation', now,
+          randomUUID(), { mutationId }));
+      }
+      events.push({
+        mediaId, kind: 'watch_abandoned', occurredAt: now, idempotencyKey: randomUUID(),
+        source: 'watched-confirmation', context: { mutationId, classification: 'dropped' },
+      });
+      if (previous?.watchlisted) events.push({
+        mediaId, kind: 'watchlist_removed', occurredAt: now, idempotencyKey: randomUUID(),
+        source: 'watched-confirmation', context: { mutationId, reason: 'series-dropped' },
+      });
+      await appendInteractionsInTransaction(tx, profile, events);
+    });
+    requestRecommendationRefresh(profile);
+    revalidatePath('/', 'layout');
+    return { message: 'Series rating saved and status set to Dropped.', undoMutationId: mutationId };
+  } catch (error) {
+    if (error instanceof InteractionInvariantError) return { message: error.message, error: true };
+    return { message: 'Could not update this series. No changes were saved.', error: true };
+  }
+}
+
+export async function confirmSelectedTitlesWatched(
+  mediaIdsInput: unknown,
+  fallbackRatingInput: unknown,
+): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  if (!profile || !db) return { message: 'Sign in to confirm these viewings.', error: true };
+  if (!Array.isArray(mediaIdsInput) || mediaIdsInput.length === 0 || mediaIdsInput.length > 100 ||
+      !mediaIdsInput.every(id => typeof id === 'string' && UUID.test(id))) {
+    return { message: 'Select between 1 and 100 valid titles.', error: true };
+  }
+  const mediaIds = [...new Set(mediaIdsInput as string[])];
+  if (mediaIds.length !== mediaIdsInput.length) {
+    return { message: 'The selection contains duplicates. Refresh and try again.', error: true };
+  }
+  const fallbackRating = fallbackRatingInput === null || fallbackRatingInput === undefined || fallbackRatingInput === ''
+    ? null
+    : parsePersonalRating(typeof fallbackRatingInput === 'number' ? String(fallbackRatingInput) : fallbackRatingInput);
+  if (fallbackRatingInput != null && fallbackRatingInput !== '' && fallbackRating === null) {
+    return { message: 'Choose a valid fallback rating from 1 to 10.', error: true };
+  }
+  const mutationId = randomUUID();
+
+  try {
+    await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      const titles = await tx.select({ id: media.id }).from(media).where(inArray(media.id, mediaIds));
+      if (titles.length !== mediaIds.length) throw new InteractionInvariantError('One or more selected titles are unavailable.');
+      const states = await tx.select().from(interactionState).where(and(
+        eq(interactionState.profileId, profile), inArray(interactionState.mediaId, mediaIds),
+      )).for('update');
+      const stateByMedia = new Map(states.map(state => [state.mediaId, state]));
+      const now = new Date();
+      const events: EventInput[] = [];
+      for (const mediaId of mediaIds) {
+        const state = stateByMedia.get(mediaId);
+        const current = currentRating(state);
+        if (current === null) {
+          if (fallbackRating === null) {
+            throw new InteractionInvariantError(
+              'Some selected titles need a rating. Choose a fallback rating; it will be used only for unrated titles.',
+            );
+          }
+          events.push(ratingEvent(mediaId, fallbackRating, state, 'watched-confirmation', now,
+            randomUUID(), { mutationId }));
+        }
+        events.push({
+          mediaId,
+          kind: 'watch_date_unknown',
+          occurredAt: now,
+          idempotencyKey: randomUUID(),
+          source: 'watched-confirmation',
+          context: { mutationId, viewingDateKnown: false, confirmedFrom: 'library-bulk-action' },
+        });
+        if (state?.watchlisted) events.push({
+          mediaId,
+          kind: 'watchlist_removed',
+          occurredAt: now,
+          idempotencyKey: randomUUID(),
+          source: 'watched-confirmation',
+          context: { mutationId, reason: 'title-marked-watched' },
+        });
+      }
+      await appendInteractionsInTransaction(tx, profile, events);
+    });
+    requestRecommendationRefresh(profile);
+    revalidatePath('/', 'layout');
+    return { message: 'Selected titles confirmed watched.', undoMutationId: mutationId };
+  } catch (error) {
+    if (error instanceof InteractionInvariantError) return { message: error.message, error: true };
+    return { message: 'Could not confirm the selected titles. No changes were saved.', error: true };
+  }
+}
+
+export async function saveSelectedTitlesRating(
+  mediaIdsInput: unknown,
+  ratingInput: unknown,
+): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const rating = parsePersonalRating(typeof ratingInput === 'number' ? String(ratingInput) : ratingInput);
+  if (!profile || !db) return { message: 'Sign in to save these ratings.', error: true };
+  if (!Array.isArray(mediaIdsInput) || mediaIdsInput.length === 0 || mediaIdsInput.length > 100 ||
+      !mediaIdsInput.every(id => typeof id === 'string' && UUID.test(id)) || rating === null) {
+    return { message: 'Select valid titles and a rating from 1 to 10.', error: true };
+  }
+  const mediaIds = [...new Set(mediaIdsInput as string[])];
+  if (mediaIds.length !== mediaIdsInput.length) {
+    return { message: 'The selection contains duplicates. Refresh and try again.', error: true };
+  }
+  const mutationId = randomUUID();
+  try {
+    const changed = await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      const titles = await tx.select({ id: media.id, kind: media.kind }).from(media).where(inArray(media.id, mediaIds));
+      if (titles.length !== mediaIds.length) throw new InteractionInvariantError('One or more selected titles are unavailable.');
+      const states = await tx.select().from(interactionState).where(and(
+        eq(interactionState.profileId, profile), inArray(interactionState.mediaId, mediaIds),
+      )).for('update');
+      const stateByMedia = new Map(states.map(state => [state.mediaId, state]));
+      const events: EventInput[] = [];
+      for (const title of titles) {
+        const previous = stateByMedia.get(title.id);
+        if (currentRating(previous) === rating) continue;
+        if (title.kind === 'series' && previous?.viewingStatus === 'abandoned' && rating > 4) {
+          events.push({
+            mediaId: title.id,
+            kind: 'watch_status_removed',
+            occurredAt: new Date(),
+            idempotencyKey: randomUUID(),
+            source: 'cinema-bulk-rating',
+            context: { reason: 'rating-no-longer-matches-dropped-status', mutationId },
+          });
+        }
+        events.push(ratingEvent(title.id, rating, previous, 'cinema-bulk-rating', new Date(),
+          randomUUID(), { mutationId }));
+      }
+      if (!events.length) return false;
+      await appendInteractionsInTransaction(tx, profile, events);
+      return true;
+    });
+    if (changed) {
+      requestRecommendationRefresh(profile);
+      revalidatePath('/', 'layout');
+    }
+    return {
+      message: changed ? `Saved ${rating}/10 for the selected titles.` : 'Those titles already have that rating.',
+      changed,
+      ...(changed ? { undoMutationId: mutationId } : {}),
+    };
+  } catch (error) {
+    if (error instanceof InteractionInvariantError) return { message: error.message, error: true };
+    return { message: 'Could not save the selected ratings. No changes were saved.', error: true };
+  }
+}
+
+export async function undoInteractionMutation(_: Feedback, form: FormData): Promise<Feedback> {
+  void _;
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const mutationId = field(form, 'mutationId');
+  if (!profile || !db || !UUID.test(mutationId)) {
+    return { message: 'That watched confirmation is unavailable.', error: true };
+  }
+
+  try {
+    await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      const events = await tx.select().from(interactionEvents).where(and(
+        eq(interactionEvents.profileId, profile),
+        inArray(interactionEvents.source, [
+          'watched-confirmation', 'cinema', 'recommendation-feedback',
+          'cinema-rating-editor', 'cinema-bulk-rating', 'imdb-import-resolution',
+        ]),
+        sql`${interactionEvents.context}->>'mutationId' = ${mutationId}`,
+        effectiveEvent,
+      )).orderBy(asc(interactionEvents.sequence));
+      if (!events.length) throw new Error('Confirmation was already undone or changed');
+      const mediaIds = [...new Set(events.map(item => item.mediaId))];
+      const latestSequences = new Map(mediaIds.map(mediaId => [
+        mediaId,
+        Math.max(...events.filter(item => item.mediaId === mediaId).map(item => item.sequence)),
+      ]));
+      const [later] = await tx.select({ id: interactionEvents.id }).from(interactionEvents).where(and(
+        eq(interactionEvents.profileId, profile),
+        or(...[...latestSequences].map(([mediaId, sequence]) => and(
+          eq(interactionEvents.mediaId, mediaId),
+          sql`${interactionEvents.sequence} > ${sequence}`,
+        ))),
+        sql`${interactionEvents.kind} NOT IN ('recommendation_impression', 'recommendation_opened')`,
+      )).limit(1);
+      if (later) throw new Error('A later title change prevents undo');
+      await appendInteractionsInTransaction(tx, profile, events.map(item => ({
+        mediaId: item.mediaId,
+        kind: 'interaction_reverted',
+        occurredAt: new Date(),
+        idempotencyKey: randomUUID(),
+        source: 'watched-confirmation-undo',
+        context: { undoOf: item.id, mutationId },
+        revertsEventId: item.id,
+      })));
+    });
+    requestRecommendationRefresh(profile);
+    revalidatePath('/', 'layout');
+    return { message: 'Action undone.' };
+  } catch {
+    return { message: 'This viewing changed after confirmation, so it was not undone.', error: true };
+  }
+}
+
+export async function acknowledgeRatingSync(
+  input: unknown,
+): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  if (!profile || !db) return { message: 'Sign in to acknowledge IMDb changes.', error: true };
+  if (!Array.isArray(input) || input.length === 0 || input.length > 100 ||
+      !input.every(item => item && typeof item === 'object' &&
+        'mediaId' in item && typeof item.mediaId === 'string' && UUID.test(item.mediaId) &&
+        'revision' in item && Number.isInteger(item.revision) && Number(item.revision) >= 0)) {
+    return { message: 'Select valid synchronization items and refresh before retrying.', error: true };
+  }
+  const entries = input as Array<{ mediaId: string; revision: number }>;
+  if (new Set(entries.map(entry => entry.mediaId)).size !== entries.length) {
+    return { message: 'The selection contains duplicates. Refresh and try again.', error: true };
+  }
+  try {
+    await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      const states = await tx.select().from(interactionState).where(and(
+        eq(interactionState.profileId, profile),
+        inArray(interactionState.mediaId, entries.map(entry => entry.mediaId)),
+      )).for('update');
+      const stateByMedia = new Map(states.map(state => [state.mediaId, state]));
+      const acknowledgedAt = new Date();
+      const values = entries.map(entry => {
+        const state = stateByMedia.get(entry.mediaId);
+        const revision = state?.ratingRevision ?? 0;
+        if (revision !== entry.revision) {
+          throw new InteractionInvariantError('A rating changed after this view was opened. Refresh before acknowledging it.');
+        }
+        return {
+          profileId: profile,
+          mediaId: entry.mediaId,
+          destinationSource: 'imdb',
+          desiredRating: currentRating(state),
+          acknowledgedRatingRevision: revision,
+          acknowledgedAt,
+          verificationStatus: 'awaiting_verification' as const,
+          verifiedSnapshotId: null,
+        };
+      });
+      await tx.insert(ratingSyncAcknowledgements).values(values).onConflictDoUpdate({
+        target: [
+          ratingSyncAcknowledgements.profileId,
+          ratingSyncAcknowledgements.mediaId,
+          ratingSyncAcknowledgements.destinationSource,
+        ],
+        set: {
+          desiredRating: sql`excluded.desired_rating`,
+          acknowledgedRatingRevision: sql`excluded.acknowledged_rating_revision`,
+          acknowledgedAt,
+          verificationStatus: 'awaiting_verification',
+          verifiedSnapshotId: null,
+        },
+      });
+    });
+    revalidatePath('/library');
+    return { message: `Marked ${entries.length} IMDb change${entries.length === 1 ? '' : 's'} as manually updated; a fresh import is still needed to verify them.` };
+  } catch (error) {
+    return { message: error instanceof Error ? error.message : 'Could not save synchronization acknowledgements.', error: true };
+  }
+}
+
+export async function undoRatingSyncAcknowledgement(mediaId: string): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  if (!profile || !db || !UUID.test(mediaId)) {
+    return { message: 'This synchronization acknowledgement is unavailable.', error: true };
+  }
+  const deleted = await db.delete(ratingSyncAcknowledgements).where(and(
+    eq(ratingSyncAcknowledgements.profileId, profile),
+    eq(ratingSyncAcknowledgements.mediaId, mediaId),
+    eq(ratingSyncAcknowledgements.destinationSource, 'imdb'),
+  )).returning({ mediaId: ratingSyncAcknowledgements.mediaId });
+  revalidatePath('/library');
+  return deleted.length
+    ? { message: 'Synchronization acknowledgement undone.' }
+    : { message: 'There is no current acknowledgement to undo.', error: true };
+}
+
+export async function removePersonalRating(
+  mediaId: string,
+  expectedRating: number | null,
+  expectedUpdatedAt: string | null,
+  removeWatchedClassification: boolean,
+): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  if (!profile || !db) return { message: 'Sign in to remove your rating.', error: true };
+  if (!UUID.test(mediaId) || !isValidPersonalRating(expectedRating) ||
+      (expectedUpdatedAt !== null && !Number.isFinite(Date.parse(expectedUpdatedAt)))) {
+    return { message: 'This rating is unavailable. Refresh and try again.', error: true };
+  }
+  try {
+    await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      const [title] = await tx.select({ kind: media.kind }).from(media).where(eq(media.id, mediaId)).limit(1);
+      if (!title) throw new Error('Title unavailable');
+      const previous = await lockInteractionState(tx, profile, mediaId);
+      if (!versionMatches(previous, expectedRating, expectedUpdatedAt)) {
+        throw new Error('This rating changed elsewhere. Refresh before removing it.');
+      }
+      if (!currentRating(previous)) throw new Error('There is no current rating to remove.');
+      const requiresClassificationRemoval = title.kind === 'series' && previous?.viewingStatus === 'abandoned';
+      if (requiresClassificationRemoval && !removeWatchedClassification) {
+        throw new Error('Watched titles require a rating. Choose the explicit removal option to keep only viewing history.');
+      }
+      const now = new Date();
+      const events: EventInput[] = [];
+      if (requiresClassificationRemoval) events.push({
+        mediaId, kind: 'watch_status_removed', occurredAt: now, idempotencyKey: randomUUID(),
+        source: 'cinema-rating-editor', context: { reason: 'rating-removed-by-user' },
+      });
+      events.push({
+        mediaId, kind: 'rating_removed', occurredAt: now, idempotencyKey: randomUUID(),
+        source: 'cinema-rating-editor',
+        context: {
+          previousRating: currentRating(previous),
+          previousRatedAt: previous?.ratedAt?.toISOString() ?? null,
+          previousRatingSource: previous?.ratingSource ?? null,
+        },
+      });
+      await appendInteractionsInTransaction(tx, profile, events);
+    });
+    requestRecommendationRefresh(profile);
+    revalidatePath('/', 'layout');
+    return { message: 'Rating removed. Historical viewing records were kept.' };
+  } catch (error) {
+    return { message: error instanceof Error ? error.message : 'Could not remove this rating.', error: true };
+  }
+}
+
 async function persistInteraction(form: FormData, refresh: boolean): Promise<Feedback> {
   const profile = await activeProfile();
   const db = getDatabase();
   if (!profile || !db) return { message: 'Sign in to save changes.', error: true };
   const mediaId = field(form, 'mediaId');
-  const occurredAt = viewDate(field(form, 'date'));
-  const rating = field(form, 'rating');
+  const dateInput = field(form, 'date');
+  const occurredAt = dateInput ? viewDate(dateInput) : new Date();
+  const ratingInput = field(form, 'rating');
+  const rating = ratingInput ? parsePersonalRating(ratingInput) : null;
   const note = field(form, 'note');
   const viewing = field(form, 'viewing');
   const alreadyWatched = field(form, 'alreadyWatched');
+  const clearRating = field(form, 'clearRating') === 'on';
   const feedback = refresh ? field(form, 'feedback') : 'on';
   const operationId = field(form, 'operationId');
   const operationTime = new Date(field(form, 'operationTime'));
-  const events: EventInput[] = [];
   if (!UUID.test(mediaId) || !occurredAt || note.length > 2000 ||
-      (rating && !/^(?:[1-9]|10)$/.test(rating)) ||
-      (viewing && !['watched', 'rewatched', 'started', 'abandoned'].includes(viewing)) ||
+      (ratingInput && rating === null) || (ratingInput && clearRating) ||
+      (viewing && !['watched', 'rewatched', 'started', 'paused', 'abandoned'].includes(viewing)) ||
       (alreadyWatched && alreadyWatched !== 'on') ||
       (feedback && feedback !== 'on') ||
       (note && viewing !== 'watched' && viewing !== 'rewatched')) {
     return { message: 'Check the title, viewing date, rating and note.', error: true };
   }
   const source = feedback === 'on' ? 'recommendation-feedback' : 'cinema';
+  const mutationId = !refresh && UUID.test(operationId) ? operationId : randomUUID();
   const event = (kind: EventInput['kind'], context = {}, at = new Date()) => ({
     mediaId, occurredAt: !refresh && Number.isFinite(operationTime.getTime()) ? operationTime : at,
-    idempotencyKey: !refresh ? operationId : randomUUID(), source, kind, context,
+    idempotencyKey: !refresh ? operationId : randomUUID(), source, kind, context: { ...context, mutationId },
   });
+  const events: EventInput[] = [];
   if (alreadyWatched === 'on') {
     events.push(event('watch_date_unknown', { viewingDateKnown: false, confirmedFrom: 'recommendation-card' }));
   }
   if (viewing === 'watched' || viewing === 'rewatched') {
-    events.push(event(viewing === 'watched' ? 'watch_completed' : 'rewatch_completed',
-      { ...(note && { note }), ...(rating && { rating: Number(rating) }) }, occurredAt));
+    if (viewing === 'watched' && !dateInput) {
+      events.push(event('watch_date_unknown', { viewingDateKnown: false, ...(note && { note }) }, occurredAt));
+    } else {
+      events.push(event(viewing === 'watched' ? 'watch_completed' : 'rewatch_completed',
+        { ...(note && { note }) }, occurredAt));
+    }
   } else if (viewing) {
-    events.push(event(viewing === 'started' ? 'watch_started' : 'watch_abandoned', {}, occurredAt));
+    events.push(event(viewing === 'started' ? 'watch_started'
+      : viewing === 'paused' ? 'watch_paused' : 'watch_abandoned', {}, occurredAt));
   }
   for (const [name, [on, off]] of Object.entries(signalEvents)) {
     const value = field(form, name);
@@ -376,19 +1002,73 @@ async function persistInteraction(form: FormData, refresh: boolean): Promise<Fee
       events.push(event(value === 'on' ? on : off, context));
     }
   }
-  if (rating) events.push(event('rating_submitted', { rating: Number(rating) }));
-  else if (field(form, 'clearRating') === 'on') events.push(event('rating_removed'));
-  if (!events.length) return { message: 'Choose a change to save.', error: true };
-  if (!refresh && (events.length !== 1 || viewing || note)) return { message: 'Choose one quick action.', error: true };
+  if (!events.length && !ratingInput && !clearRating) return { message: 'Choose a change to save.', error: true };
+  if (!refresh && (events.length + Number(Boolean(ratingInput || clearRating)) !== 1 || viewing || note)) {
+    return { message: 'Choose one quick action.', error: true };
+  }
   try {
-    const saved = await appendInteractions(db, profile, events);
+    const saved = await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      const [title] = await tx.select({ kind: media.kind }).from(media).where(eq(media.id, mediaId)).limit(1);
+      if (!title) throw new Error('Title not found');
+      if (viewing === 'paused' && title.kind !== 'series') {
+        throw new InteractionInvariantError('Only a TV series can be paused.');
+      }
+      const state = await lockInteractionState(tx, profile, mediaId);
+      if (viewing === 'watched' && currentRating(state) === null && rating === null) {
+        throw new InteractionInvariantError('Add a personal rating before marking a title Watched.');
+      }
+      const mutationEvents: EventInput[] = [];
+      if (rating !== null && currentRating(state) !== rating) {
+        if (title.kind === 'series' && state?.viewingStatus === 'abandoned' && rating > 4) {
+          mutationEvents.push({
+            mediaId,
+            kind: 'watch_status_removed',
+            occurredAt: new Date(),
+            idempotencyKey: randomUUID(),
+            source,
+            context: { reason: 'rating-no-longer-matches-dropped-status' },
+          });
+        }
+        mutationEvents.push(ratingEvent(mediaId, rating, state, source,
+          !refresh && Number.isFinite(operationTime.getTime()) ? operationTime : new Date(),
+          !refresh ? operationId : randomUUID(), { mutationId }));
+      } else if (clearRating && currentRating(state) !== null) {
+        mutationEvents.push(event('rating_removed'));
+      }
+      const combined = [...mutationEvents, ...events];
+      if (!combined.length) return [];
+      const completion = viewing === 'watched' || viewing === 'rewatched' || alreadyWatched === 'on';
+      const movingToSeriesProgress = title.kind === 'series' &&
+        (viewing === 'started' || viewing === 'paused');
+      if ((completion || movingToSeriesProgress) && state?.watchlisted) combined.push({
+        mediaId,
+        kind: 'watchlist_removed',
+        occurredAt: new Date(),
+        idempotencyKey: randomUUID(),
+        source,
+        context: movingToSeriesProgress
+          ? { mutationId, reason: 'series-status-changed' }
+          : { mutationId },
+      });
+      return appendInteractionsInTransaction(tx, profile, combined);
+    });
     requestRecommendationRefresh(profile);
     if (refresh) revalidatePath('/', 'layout');
     return {
-      message: alreadyWatched === 'on' ? 'Marked as previously watched; no viewing date or rating was added.' : 'Saved to your cinema archive.',
-      ...(feedback === 'on' && saved[0] ? { undoEventId: saved[0].id } : {}),
+      message: alreadyWatched === 'on'
+        ? 'Previous viewing recorded. A personal rating is required for Watched status.'
+        : 'Saved to your cinema archive.',
+      ...(saved.length > 0 && (
+        Boolean(viewing) || alreadyWatched === 'on' ||
+        (feedback === 'on' && saved.length > 1)
+      ) ? { undoMutationId: mutationId }
+        : feedback === 'on' && saved[0] ? { undoEventId: saved[0].id } : {}),
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof InteractionInvariantError) return { message: error.message, error: true };
     return { message: 'Could not save your changes. Try again.', error: true };
   }
 }
@@ -484,6 +1164,48 @@ export async function saveTastePreferences(_: Feedback, form: FormData): Promise
   }
 }
 
+export async function savePersonalTopTen(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  if (!profile || !db) return { message: 'Sign in to save your Top 10.', error: true };
+  let submitted: unknown;
+  try { submitted = JSON.parse(field(form, 'mediaIds')); }
+  catch { return { message: 'Your Top 10 order could not be read.', error: true }; }
+  if (!Array.isArray(submitted) || submitted.length > 10 || submitted.some(id => typeof id !== 'string' || !UUID.test(id)) ||
+      new Set(submitted).size !== submitted.length) {
+    return { message: 'Choose up to ten different titles.', error: true };
+  }
+  const ids = submitted as string[];
+  if (ids.length) {
+    const eligible = await db.select({ id: interactionState.mediaId }).from(interactionState)
+      .innerJoin(media, eq(interactionState.mediaId, media.id)).where(and(
+      eq(interactionState.profileId, profile), inArray(interactionState.mediaId, ids),
+      inArray(media.kind, ['movie', 'series']),
+      eq(interactionState.hidden, false), eq(interactionState.notInterested, false),
+      or(isNotNull(interactionState.rating), eq(interactionState.favorite, true), eq(interactionState.liked, true),
+        eq(interactionState.wouldRecommend, true)),
+    ));
+    if (eligible.length !== ids.length) return { message: 'Top 10 entries must come from titles in your personal library.', error: true };
+  }
+  try {
+    await db.transaction(async tx => {
+      const [ownedProfile] = await tx.select({ id: profiles.id }).from(profiles)
+        .where(eq(profiles.id, profile)).for('update');
+      if (!ownedProfile) throw new Error('Profile unavailable');
+      await tx.delete(personalTopTen).where(eq(personalTopTen.profileId, profile));
+      if (ids.length) await tx.insert(personalTopTen).values(ids.map((mediaId, index) => ({
+        profileId: profile, mediaId, position: index + 1, updatedAt: new Date(),
+      })));
+    });
+    revalidatePath('/');
+    revalidatePath('/taste');
+    revalidatePath('/library');
+    return { message: 'Your Top 10 order is saved.' };
+  } catch {
+    return { message: 'Could not save your Top 10. Refresh and try again.', error: true };
+  }
+}
+
 export async function saveFeatureFeedback(
   mediaId: string,
   mode: 'more' | 'less',
@@ -565,7 +1287,7 @@ export async function recordRecommendationExposure(
       !Number.isInteger(position) || position < 0 || position > 500) return;
   await db.insert(recommendationExposures).values({
     profileId: profile, mediaId, impressionKey, surface: normalizedSurface, source: normalizedSource, position,
-    reason: reason.trim().slice(0, 500), modelRevision: `discovery-v4:${TASTE_PROFILE_VERSION}:${EMBEDDING_REVISION}`,
+    reason: reason.trim().slice(0, 500), modelRevision: `discovery-v8:${TASTE_PROFILE_VERSION}:${EMBEDDING_REVISION}`,
   }).onConflictDoNothing();
 }
 
@@ -672,6 +1394,32 @@ export async function revokeProfileBlend(_: Feedback, _form: FormData): Promise<
     : { message: 'There is no active Cinema Blend to revoke.', error: true };
 }
 
+export async function saveMovieNightVote(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const blendId = field(form, 'blendId');
+  const mediaId = field(form, 'mediaId');
+  const submittedVote = field(form, 'vote');
+  if (!profile || !db) return { message: 'Sign in to vote in Movie Night.', error: true };
+  if (!UUID.test(blendId) || !UUID.test(mediaId) || !['yes', 'maybe', 'veto'].includes(submittedVote)) {
+    return { message: 'Choose a valid Movie Night vote.', error: true };
+  }
+  const [blend] = await db.select({ id: profileBlends.id, profileAId: profileBlends.profileAId, profileBId: profileBlends.profileBId })
+    .from(profileBlends).where(and(eq(profileBlends.id, blendId), isNull(profileBlends.revokedAt))).limit(1);
+  if (!blend || (blend.profileAId !== profile && blend.profileBId !== profile)) {
+    return { message: 'This Movie Night is no longer available to this profile.', error: true };
+  }
+  try {
+    await db.insert(movieNightVotes).values({ blendId, profileId: profile, mediaId, vote: submittedVote as 'yes' | 'maybe' | 'veto' })
+      .onConflictDoUpdate({ target: [movieNightVotes.blendId, movieNightVotes.profileId, movieNightVotes.mediaId],
+        set: { vote: submittedVote as 'yes' | 'maybe' | 'veto', updatedAt: new Date() } });
+    revalidatePath('/discover');
+    return { message: 'Your Movie Night vote is saved.' };
+  } catch {
+    return { message: 'Could not save your Movie Night vote. Try again.', error: true };
+  }
+}
+
 export async function editDiary(_: Feedback, form: FormData): Promise<Feedback> {
   const profile = await activeProfile();
   const db = getDatabase();
@@ -716,16 +1464,24 @@ export async function changeCollection(_: Feedback, form: FormData): Promise<Fee
   const id = field(form, 'id');
   const mediaId = field(form, 'mediaId');
   const name = field(form, 'name');
-  if (!profile || !db || !['create', 'rename', 'add', 'remove', 'up', 'down', 'delete'].includes(operation) ||
+  const folderId = field(form, 'folderId');
+  if (!profile || !db || !['create', 'rename', 'add', 'remove', 'up', 'down', 'delete', 'folder'].includes(operation) ||
       (operation !== 'create' && !UUID.test(id)) ||
       (['create', 'rename'].includes(operation) && (!name || name.length > 100)) ||
-      (['add', 'remove', 'up', 'down'].includes(operation) && !UUID.test(mediaId))) {
+      (['add', 'remove', 'up', 'down'].includes(operation) && !UUID.test(mediaId)) ||
+      (operation === 'folder' && folderId && !UUID.test(folderId)) ||
+      (operation === 'create' && folderId && !UUID.test(folderId))) {
     return { message: 'Check the collection name or title.', error: true };
   }
   try {
     await db.transaction(async tx => {
       if (operation === 'create') {
-        await tx.insert(collections).values({ profileId: profile, name });
+        if (folderId) {
+          const [folder] = await tx.select({ id: collectionFolders.id }).from(collectionFolders)
+            .where(and(eq(collectionFolders.id, folderId), eq(collectionFolders.profileId, profile)));
+          if (!folder) throw new Error('Folder unavailable');
+        }
+        await tx.insert(collections).values({ profileId: profile, name, folderId: folderId || null });
         return;
       }
       const owned = and(eq(collections.id, id), eq(collections.profileId, profile));
@@ -733,6 +1489,15 @@ export async function changeCollection(_: Feedback, form: FormData): Promise<Fee
       if (!collection) throw new Error('Collection unavailable');
       if (collection.collectionType !== 'manual' && ['add', 'remove', 'up', 'down'].includes(operation)) {
         throw new Error('Generated collection membership is controlled by its saved specification');
+      }
+      if (operation === 'folder') {
+        if (folderId) {
+          const [folder] = await tx.select({ id: collectionFolders.id }).from(collectionFolders)
+            .where(and(eq(collectionFolders.id, folderId), eq(collectionFolders.profileId, profile)));
+          if (!folder) throw new Error('Folder unavailable');
+        }
+        await tx.update(collections).set({ folderId: folderId || null }).where(owned);
+        return;
       }
       const item = and(eq(collectionItems.collectionId, id), eq(collectionItems.mediaId, mediaId));
       switch (operation) {
@@ -768,6 +1533,40 @@ export async function changeCollection(_: Feedback, form: FormData): Promise<Fee
   } catch {
     return { message: 'Could not update that collection.', error: true };
   }
+}
+
+export async function createCollectionFolder(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const name = field(form, 'name').trim();
+  if (!profile || !db) return { message: 'Sign in to organize collections.', error: true };
+  if (!name || name.length > 80 || /[\u0000-\u001f]/.test(name)) {
+    return { message: 'Enter a folder name up to 80 characters.', error: true };
+  }
+  try {
+    const [position] = await db.select({ value: sql<number>`coalesce(max(${collectionFolders.position}), -1) + 1` })
+      .from(collectionFolders).where(eq(collectionFolders.profileId, profile));
+    await db.insert(collectionFolders).values({ profileId: profile, name, position: position.value });
+    revalidatePath('/', 'layout');
+    revalidatePath('/library');
+    return { message: 'Collection folder created.' };
+  } catch {
+    return { message: 'That folder name is already in use or could not be saved.', error: true };
+  }
+}
+
+export async function deleteCollectionFolder(_: Feedback, form: FormData): Promise<Feedback> {
+  const profile = await activeProfile();
+  const db = getDatabase();
+  const id = field(form, 'id');
+  if (!profile || !db || !UUID.test(id)) return { message: 'Collection folder unavailable.', error: true };
+  const result = await db.delete(collectionFolders).where(and(
+    eq(collectionFolders.id, id), eq(collectionFolders.profileId, profile),
+  )).returning({ id: collectionFolders.id });
+  revalidatePath('/', 'layout');
+  revalidatePath('/library');
+  return result.length ? { message: 'Folder removed. Its collections remain in your library.' }
+    : { message: 'Collection folder unavailable.', error: true };
 }
 
 export async function batchCollectionMembership(input: {
