@@ -38,6 +38,8 @@ The app's current `personalMatches` path is not the benchmarked `hybrid-v1` mode
 
 The MovieLens numbers above describe only the offline benchmark and do not establish quality for the single-profile production path. No production ranking lift or rewatch calibration is claimed; that requires consented, time-separated outcomes and a fixed evaluation protocol. No data from a personal profile is distributed by this report.
 
+An opt-in local diagnostic lives in `src/lib/cinema/personal-recommendation-evaluation.integration.test.ts`. It runs only when `WATCHIFY_PERSONAL_EVALUATION=true` and a local profile username is configured in the web container. It reads rated movie and series evidence locally and prints aggregate metrics only; normal tests and CI skip it.
+
 Download and verify the official `ml-100k.zip` separately (observed SHA-256 `50d2a982c66986937beb9ffb3aa76efe955bf3d5c6b761f4e3a7cd717c6a3229`). Convert and run offline:
 
 ```sh
