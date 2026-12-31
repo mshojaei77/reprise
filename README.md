@@ -2,10 +2,10 @@
   <img src="src/app/icon.svg" width="64" height="64" alt="Watchify logo">
   <h1>Watchify</h1>
   <p><strong>Cinema, tuned to you.</strong></p>
-  <p>Your movies, shows, and taste — on your own server.</p>
+  <p>A personal cinema library that learns your taste.</p>
   <p>
     <a href="https://github.com/mshojaei77/watchify/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mshojaei77/watchify/ci.yml?branch=main&label=CI" alt="CI status"></a>
-    <a href="https://github.com/mshojaei77/watchify/blob/main/LICENSE"><img src="https://img.shields.io/github/license/mshojaei77/watchify" alt="Apache-2.0 license"></a>
+    <a href="https://github.com/mshojaei77/watchify/blob/main/LICENSE"><img src="https://img.shields.io/github/license/mshojaei77/watchify" alt="MIT license"></a>
     <a href="https://github.com/mshojaei77/watchify/stargazers"><img src="https://img.shields.io/github/stars/mshojaei77/watchify?style=social" alt="GitHub stars"></a>
   </p>
 </div>
@@ -14,7 +14,9 @@
   <img src="docs/assets/brand/watchify-social-preview.jpg" width="100%" alt="Watchify's charcoal and emerald cinema identity with a projector and film strip">
 </p>
 
-Watchify is a self-hosted movie, TV, and anime companion for tracking your personal cinema and discovering what to watch next. It combines your ratings and viewing decisions with local metadata and semantic retrieval to build an editable picture of your taste.
+Watchify is an open-source, self-hosted movie, TV and anime tracker built around one idea: finding your next favorite story should be about your taste, not just what's popular. Build your personal cinema library, record what you love, discover connections across titles, and refine a recommendation profile you can actually inspect and control. Think music-discovery-style personalization, applied to cinema.
+
+**Development status:** 0.1.0-beta.1 is the current declared application version. This repository contains the beta implementation, not a fully validated production release. The roadmap distinguishes implemented features from planned experiments.
 
 It is a discovery and tracking app, not a streaming service or video player. Watchify is independent and is not affiliated with Spotify, Netflix, IMDb, TMDB, or the other provider brands it can integrate with. Screenshots below use fictional demo titles and synthetic ratings, not a real user's library.
 
@@ -25,6 +27,13 @@ It is a discovery and tracking app, not a streaming service or video player. Wat
   <img src="docs/assets/screenshots/library.webp" width="32%" alt="Watchify Library showing three fictional rated titles, generated artwork, filtering, and IMDb Sync">
   <img src="docs/assets/screenshots/statistics.webp" width="32%" alt="Watchify Statistics showing an overview and rating charts from synthetic demo ratings">
 </p>
+
+## Why Watchify?
+
+- **Taste beyond genre:** learn from independent positive and negative signals, creators, story themes, narrative patterns and explicit preferences, rather than assuming that every crime film or franchise has the same appeal.
+- **Discovery with control:** editable Cinema DNA, temporary and long-term interests, saved mixes, distinct feedback actions and evidence-based recommendation reasons.
+- **Your personal cinema history:** ratings, watchlist, diary, collections, rewatch and statistics in one library.
+- **Self-hosted by design:** local database and recommendation service, optional local semantic embeddings, no required hosted AI service or paid inference API.
 
 ## What you can do
 
@@ -44,7 +53,7 @@ TV tracking is series-level. Watchify does not offer active episode-by-episode p
 
 Watchify keeps the recommendation path local. It combines structured catalog retrieval, a locally provisioned MiniLM embedding model for semantic similarity, distinct personal rating and viewing signals, and explicit preferences. The model service is FastAPI; the app stores profiles, catalog data, interaction history, and pgvector embeddings in PostgreSQL.
 
-Watchify does not train a large language model, use a hosted AI API, or claim that an offline benchmark proves production recommendation accuracy. The public evaluation report separates MovieLens experiments from the private, single-profile production path and explains its limitations.
+The current production path is a multi-interest, evidence-weighted recommender with structured retrieval, optional semantic retrieval, explicit taste corrections and collection-aware reranking. It is not a generative LLM or collaborative filtering service. The public evaluation report separates MovieLens experiments from the private, single-profile production path and explains its limitations.
 
 ```mermaid
 flowchart LR
@@ -60,7 +69,11 @@ flowchart LR
   R --> W[Watchify Next.js app]
 ```
 
-For the production paths, evaluation protocol, and known gaps, see [AI architecture](docs/AI_ARCHITECTURE.md) and [recommender evaluation](docs/RECOMMENDER_EVALUATION.md).
+### Cinema DNA and the Narrative Genome direction
+
+Cinema DNA is the editable user taste profile. The current source derives story features (including themes, narrative patterns, settings and character archetypes) from available metadata using deterministic rules. The deeper **Narrative Genome** is a proposed extension: versioned, rights-aware narrative evidence, identity-checked source acquisition, spoiler-aware representations and quality-gated ranking experiments. It is not a shipped claim on this revision of `main`. See [Narrative Genome design](docs/NARRATIVE_GENOME.md).
+
+For production paths, measured offline results and limitations, see [AI architecture](docs/AI_ARCHITECTURE.md) and [recommender evaluation](docs/RECOMMENDER_EVALUATION.md). The published MovieLens experiment is historical, not a measure of the current single-profile production ranker.
 
 ## Quick start
 
@@ -123,6 +136,10 @@ Your profile, ratings, viewing history, preferences, watchlists, and collections
 | Local recommendation service | FastAPI, Sentence Transformers, MiniLM |
 | Development and deployment | Docker Compose, Vitest, pytest, uv |
 
+## Roadmap
+
+The priority is a dependable personal cinema experience, then deeper recommendation quality and narrative understanding. See [ROADMAP.md](ROADMAP.md) for milestones and [research traceability](docs/watchify-research-traceability.md) for the existing feature-level checklist.
+
 ## Contributing
 
 Small, focused fixes and careful recommendation or provider improvements are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md), run the tests and lint checks, and use the issue templates for bugs or feature requests. Do not post personal rating exports, private screenshots, API credentials, database dumps, or session data in issues.
@@ -131,6 +148,6 @@ The [public roadmap](docs/ROADMAP.md) distinguishes available capabilities from 
 
 ## License and acknowledgments
 
-Watchify software is licensed under [Apache-2.0](LICENSE). Third-party dependencies and media content have their own licenses. TMDB is a source of metadata and imagery when enabled; Watchify is not endorsed or certified by TMDB. See [data, artwork, and model attribution](docs/ATTRIBUTION.md) for provider and asset notes.
+Watchify adopts the [MIT License](LICENSE) for project-owned software and documentation. Previously Apache-2.0-licensed versions and components retain their applicable rights and obligations; see [licensing history](docs/LICENSING.md). Third-party dependencies, model weights, provider data and media content have their own licenses. TMDB is a source of metadata and imagery when enabled; Watchify is not endorsed or certified by TMDB. See [data, artwork, and model attribution](docs/ATTRIBUTION.md) for provider and asset notes.
 
 If Watchify helps you find something worth watching, consider starring the repository or contributing a focused improvement.

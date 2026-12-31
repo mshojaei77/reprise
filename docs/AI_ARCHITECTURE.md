@@ -53,3 +53,7 @@ flowchart LR
   R --> S[(Versioned local snapshots)]
   S --> W[Watchify UI]
 ```
+
+## Narrative Genome direction
+
+The current deterministic story features and provider provenance are the starting point for the [proposed Narrative Genome v2](NARRATIVE_GENOME.md). A new source acquisition, narrative storage or ranking subsystem must be validated independently. This proposal does not change the production ranker or assert a lift.

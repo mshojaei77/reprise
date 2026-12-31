@@ -20,3 +20,7 @@ Provider keys are optional server-side configuration. Provider responses and cac
 - Watchify uses Feather icons through the MIT-licensed React Icons package; individual icon sets retain their own licenses.
 - The default lunar background uses NASA/JPL image PIA00302. The [deployment runbook](../deploy/README.md) links to its source.
 - The three synthetic demo posters are original generated assets. They do not depict existing movies or people.
+
+## Project license
+
+Project-owned code adopts MIT; the previous Apache-2.0 license and third-party obligations are retained as applicable. See [licensing history](LICENSING.md). This change does not relicense provider data, models or artwork.

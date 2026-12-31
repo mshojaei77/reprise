@@ -2,6 +2,11 @@
 
 This changelog begins with the Watchify beta release. It does not invent or rename historical Reprise releases.
 
+## Unreleased
+
+- Adopt MIT for project-owned software, update project license metadata, and retain prior Apache-2.0 terms and third-party attribution as applicable.
+- Refine the public README, add engineering guidance and expand the recommendation, Narrative Genome and release roadmaps. No application behavior or dependency versions changed.
+
 ## 0.1.0-beta.1
 
 Initial public Watchify beta, subject to the known limitations in [the roadmap](docs/ROADMAP.md).

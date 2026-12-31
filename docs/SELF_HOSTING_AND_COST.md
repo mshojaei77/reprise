@@ -28,7 +28,7 @@ The provider registry and Settings → Integrations are the runtime source of tr
 
 MyAnimeList and Kitsu are not advertised as persisted metadata integrations while their applicable usage and retention terms remain unverified. Anime can still be imported or represented in the local catalog.
 
-TMDB, OMDb, Fanart.tv, and other providers retain rights to their data and imagery. Watchify's Apache-2.0 license covers the project code, not third-party content or user-supplied artwork. See the [provider documentation](METADATA_PROVIDERS.md) for operational details and attribution links.
+TMDB, OMDb, Fanart.tv, and other providers retain rights to their data and imagery. Watchify's MIT project license covers project-owned code (see [licensing history](LICENSING.md)), not third-party content or user-supplied artwork. See the [provider documentation](METADATA_PROVIDERS.md) for operational details and attribution links.
 
 ## Storage and telemetry
 

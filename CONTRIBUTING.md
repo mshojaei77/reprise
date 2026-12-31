@@ -41,3 +41,7 @@ For full local browser testing, configure distinct random `POSTGRES_PASSWORD` an
 ## Reporting issues
 
 Use the repository issue templates. Do not attach API keys, IMDb exports, screenshots containing personal ratings, or database dumps. For a security issue, follow [SECURITY.md](SECURITY.md).
+
+## Licensing and engineering scope
+
+Original contributions are MIT-licensed. Preserve applicable prior Apache-2.0 and third-party notices; see [licensing history](docs/LICENSING.md). Read [AGENTS.md](AGENTS.md) and the [roadmap](docs/ROADMAP.md). Experimental narrative or ranking changes require evidence gates and reversible rollout, not a generic quality claim.

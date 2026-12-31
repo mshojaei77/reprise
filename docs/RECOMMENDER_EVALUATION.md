@@ -59,3 +59,7 @@ uv run --offline --project recommender --locked --group ml python -m recommender
 ```
 
 The trainer ran on a synthetic fixture in a container with `--network none`. No measured rewatch quality or calibration result is available. Production adoption needs real viewing history, a separately held calibration set, and evaluation at a prespecified horizon.
+
+## Next acceptance gates
+
+Before adopting Narrative Genome or any new ranking signal, freeze the current production revision and eligibility rules, define time-separated outcomes and candidate sets, and evaluate source coverage, evidence accuracy, spoiler handling, relevance, diversity, novelty, repetition, latency and resource cost. Record uncertainty, incomplete follow-up and missing coverage explicitly. Use opt-in local profiles and aggregate-only reports; keep personal data out of the repository. No new experiments were run for this documentation update. See [Narrative Genome design](NARRATIVE_GENOME.md).
